@@ -55,6 +55,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,6 +128,11 @@ import dev.killua.iptv.domain.userdata.toggleSaved
 import dev.killua.iptv.domain.userdata.toggleSeriesFavourite
 import dev.killua.iptv.domain.userdata.withRecentChannel
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import dev.killua.iptv.domain.sync.applying
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -396,6 +403,11 @@ fun BrowseScreen(
     val fingerprint = remember(session) {
         DesktopUserData.fingerprintOf(session.credentials.serverUrl, session.credentials.username)
     }
+    // Keeping this account in step with the owner's other devices, through their own server. Off
+    // until they connect it in Settings; see DesktopSync and docs/PI_SYNC.md.
+    val sync = remember { DesktopSync() }
+    val syncStatus by sync.status.collectAsState()
+    var syncRestarts by remember { mutableStateOf(0) }
 
     /** Remembers what a title is called, so it can be shown from the saved list later. */
     fun record(contentType: String, item: BrowseItem) {
@@ -843,6 +855,22 @@ fun BrowseScreen(
     }
 
     /**
+     * One sync with the owner's other devices. The changes are laid over the state as it is when
+     * they arrive, never over anything newer — see `applying` — and saved like any other change.
+     */
+    suspend fun runSync() {
+        sync.syncNow(
+            fingerprint = fingerprint,
+            current = { userDataWithPosition() ?: userData },
+            apply = { changes ->
+                val updated = (userData ?: return@syncNow).applying(changes)
+                userData = updated
+                store.save(updated)
+            },
+        )
+    }
+
+    /**
      * Everything this screen has that the disk might not, for a window that is closing.
      *
      * The position is the obvious half. The other half is every mark — a heart, a bookmark, a title
@@ -859,6 +887,31 @@ fun BrowseScreen(
         val updated = userDataWithPosition() ?: userData ?: return
         userData = updated
         store.save(updated)
+        // And to the other devices, which is the point of stopping here: closing the window on the
+        // PC and picking up the phone should find the film where it stopped. Bounded, because a Pi
+        // that is switched off must not hold a closing window open.
+        if (sync.isOn) withTimeoutOrNull(SYNC_ON_CLOSE_MS) { runSync() }
+    }
+
+    // When to sync: once the state is loaded, shortly after anything changes, and every few minutes
+    // for what the other devices did meanwhile — never closer together than a minute, because a
+    // film writes its position every ten seconds and the Pi does not need to hear each one.
+    LaunchedEffect(fingerprint, syncRestarts) {
+        if (!sync.isOn) return@LaunchedEffect
+        snapshotFlow { userData != null }.first { it }
+        val nudges = Channel<Unit>(Channel.CONFLATED)
+        launch { snapshotFlow { userData }.drop(1).collect { nudges.trySend(Unit) } }
+        var lastRun = 0L
+        while (sync.isOn) {
+            if (lastRun != 0L) {
+                withTimeoutOrNull(SYNC_EVERY_MS) { nudges.receive() }
+                delay(SYNC_SETTLE_MS)
+                val wait = SYNC_MIN_GAP_MS - (System.currentTimeMillis() - lastRun)
+                if (wait > 0) delay(wait)
+            }
+            runSync()
+            lastRun = System.currentTimeMillis()
+        }
     }
 
     fun rememberPosition() {
@@ -1978,6 +2031,21 @@ fun BrowseScreen(
                     checkingForUpdate = checkingForUpdate,
                     updateCheckMessage = updateCheckMessage,
                     onCheckForUpdate = onCheckForUpdate,
+                    syncSupported = sync.isSupported,
+                    syncOn = sync.isOn,
+                    syncStatus = syncStatus,
+                    onSyncConnect = { login, done ->
+                        scope.launch {
+                            val problem = sync.connect(login, fingerprint)
+                            done(problem)
+                            if (problem == null) syncRestarts++
+                        }
+                    },
+                    onSyncNow = { scope.launch { runSync() } },
+                    onSyncOff = {
+                        sync.turnOff()
+                        syncRestarts++
+                    },
                     onImport = {
                         dataMessage = null
                         onImportUserData { document ->
@@ -3339,3 +3407,15 @@ internal fun formatDuration(millis: Long): String {
 
 internal const val VLC_MISSING =
     "VLC is not installed. This client plays through libvlc and does not bundle it."
+
+/** How long a closing window waits for its last sync. */
+private const val SYNC_ON_CLOSE_MS = 4_000L
+
+/** Sync at least this often while the client is open, for what the other devices did. */
+private const val SYNC_EVERY_MS = 5 * 60_000L
+
+/** How long after a change to wait, so that a burst of marks goes up as one sync. */
+private const val SYNC_SETTLE_MS = 10_000L
+
+/** Never two syncs closer together than this. */
+private const val SYNC_MIN_GAP_MS = 60_000L

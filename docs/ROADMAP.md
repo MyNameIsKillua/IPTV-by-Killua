@@ -170,6 +170,10 @@ Remaining:
   already syncs; a sync endpoint the owner self-hosts; direct device-to-device transfer over the
   local network. None of them requires a project-operated backend, which is why they remain open.
 
+  **Revisited on 29 November 2026, at the owner's request:** the second option is built — a WebDAV
+  folder on the owner's own Raspberry Pi, reached over Tailscale. Shipped in `v1.0.7`, hidden behind
+  seven taps on the version number at the owner's decision of 30 November; see `docs/PI_SYNC.md`.
+
 Live and Movies each have their own content-local search and sorting already. This phase is the cross-content layer above them.
 
 - Debounced global local search grouped by Live, Movies, and Series.

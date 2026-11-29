@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.killua.iptv.core.player.PlayerPresentation
 import dev.killua.iptv.ui.IptvApp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -44,6 +45,15 @@ class MainActivity : ComponentActivity() {
                         updatePictureInPictureParams()
                     }
                 }
+                // Sync with the owner's other devices while the app is in front: on arrival, for
+                // what they did meanwhile, then every few minutes. Does nothing until sync is set
+                // up in Settings, and nothing while nobody is signed in.
+                launch {
+                    while (true) {
+                        container.sync.syncNow()
+                        delay(SYNC_EVERY_MS)
+                    }
+                }
             }
         }
         setContent {
@@ -65,6 +75,9 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations && !isInPipMode && latestPresentation.isPlayerScreenVisible) {
             container.playerConnection.pause()
         }
+        // And on leaving, so what was just watched is on the server before the next device asks.
+        // On the application scope, because this activity's own is about to stop.
+        if (!isChangingConfigurations) container.applicationScope.launch { container.sync.syncNow() }
         super.onStop()
     }
 
@@ -122,3 +135,6 @@ class MainActivity : ComponentActivity() {
         const val MIN_PIP_RATIO = 1f / 2.39f
     }
 }
+
+/** How often to sync while the app is in front. */
+private const val SYNC_EVERY_MS = 5 * 60_000L

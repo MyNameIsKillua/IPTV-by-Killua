@@ -44,6 +44,10 @@ import dev.killua.iptv.data.repository.PlaylistAdoption
 import dev.killua.iptv.data.repository.DefaultWatchlistRepository
 import dev.killua.iptv.data.repository.UserDataExporter
 import dev.killua.iptv.data.repository.UserDataImporter
+import dev.killua.iptv.data.sync.AndroidSync
+import dev.killua.iptv.data.sync.KeystoreSyncLoginStore
+import dev.killua.iptv.data.sync.SyncStateFile
+import dev.killua.iptv.data.sync.UserDataSyncApplier
 import dev.killua.iptv.data.xtream.XtreamRemoteDataSource
 import dev.killua.iptv.domain.diagnostics.Diagnostics
 import dev.killua.iptv.domain.diagnostics.DiagnosticsClient
@@ -65,6 +69,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import java.io.File
 import okio.Path.Companion.toOkioPath
 import retrofit2.Retrofit
 import java.util.concurrent.TimeUnit
@@ -284,6 +289,21 @@ class AppContainer(context: Context) {
             dao = database.userDataDao(),
             accountData = accountDataCoordinator,
             credentialsFor = { accountId -> sessionRepository.credentialsFor(accountId) },
+        )
+    }
+
+    // Off until the owner connects their own server in Settings. Applies through the coordinator
+    // like an import, for the same reasons; reads through the exporter, for the same file.
+    val sync: AndroidSync by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        val applier = UserDataSyncApplier(database.userDataDao(), accountDataCoordinator)
+        AndroidSync(
+            loginStore = KeystoreSyncLoginStore(dataStore),
+            stateFile = SyncStateFile(File(context.noBackupFilesDir, "sync-state.json")),
+            activeAccountId = {
+                (sessionRepository.state.value as? SessionState.Authenticated)?.account?.id
+            },
+            exportOf = { accountId -> userDataExporter.export(accountId) },
+            applier = applier::apply,
         )
     }
 

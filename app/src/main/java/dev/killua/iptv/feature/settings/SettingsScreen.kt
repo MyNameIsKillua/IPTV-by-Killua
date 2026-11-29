@@ -95,7 +95,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun SettingsRoute(viewModel: SettingsViewModel, onOpenPlaylists: () -> Unit) {
+fun SettingsRoute(
+    viewModel: SettingsViewModel,
+    onOpenPlaylists: () -> Unit,
+    /** The Sync section, when this build offers one. Its own state; see `SyncSettingsSection`. */
+    syncContent: (@Composable () -> Unit)? = null,
+    /** Each tap on the version row; seven quick ones reveal Sync. */
+    onVersionTapped: () -> Unit = {},
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val theme by viewModel.themeMode.collectAsStateWithLifecycle()
     val pip by viewModel.pictureInPictureEnabled.collectAsStateWithLifecycle()
@@ -186,6 +193,8 @@ fun SettingsRoute(viewModel: SettingsViewModel, onOpenPlaylists: () -> Unit) {
         onRename = viewModel::rename,
         onOpenPlaylists = onOpenPlaylists,
         onLogout = viewModel::logout,
+        syncContent = syncContent,
+        onVersionTapped = onVersionTapped,
     )
 }
 
@@ -256,6 +265,8 @@ fun SettingsScreen(
     onRename: (String) -> Unit,
     onOpenPlaylists: () -> Unit,
     onLogout: () -> Unit,
+    syncContent: (@Composable () -> Unit)? = null,
+    onVersionTapped: () -> Unit = {},
 ) {
     var confirmLogout by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
@@ -492,6 +503,10 @@ fun SettingsScreen(
                     modifier = Modifier.clickable(enabled = !state.isImporting, onClick = onImportUserData),
                 )
             }
+            if (syncContent != null) {
+                item { SectionTitle("Sync") }
+                item { syncContent() }
+            }
             item { SectionTitle("Playback") }
             item {
                 ListItem(
@@ -631,6 +646,7 @@ fun SettingsScreen(
                         Text("${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
                     },
                     leadingContent = { Icon(Icons.Outlined.Info, null) },
+                    modifier = Modifier.clickable(onClick = onVersionTapped),
                 )
             }
             item {

@@ -1,5 +1,9 @@
 package dev.killua.iptv.ui
 
+import dev.killua.iptv.domain.sync.TapUnlock
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.remember
+import android.widget.Toast
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -84,6 +88,7 @@ import dev.killua.iptv.feature.series.SeriesViewModel
 import dev.killua.iptv.feature.playlists.PlaylistSourcesRoute
 import dev.killua.iptv.feature.playlists.PlaylistSourcesViewModel
 import dev.killua.iptv.feature.settings.SettingsRoute
+import dev.killua.iptv.feature.settings.SyncSettingsSection
 import dev.killua.iptv.feature.settings.SettingsViewModel
 import dev.killua.iptv.feature.sync.InitialSyncRoute
 import dev.killua.iptv.feature.sync.InitialSyncViewModel
@@ -528,6 +533,12 @@ private fun MainRoot(
                 )
             }
             composable(SETTINGS_ROUTE) {
+                val syncUnlocked by container.preferences.syncUnlocked
+                    .collectAsStateWithLifecycle(initialValue = false)
+                val syncOn by container.sync.isOn.collectAsStateWithLifecycle()
+                val syncTaps = remember { TapUnlock() }
+                val scope = rememberCoroutineScope()
+                val context = LocalContext.current
                 val settingsVm: SettingsViewModel = viewModel(
                     key = "settings-${session.account.id}",
                     factory = SimpleViewModelFactory {
@@ -562,6 +573,18 @@ private fun MainRoot(
                     viewModel = settingsVm,
                     onOpenPlaylists = {
                         navController.navigate(PLAYLISTS_ROUTE) { launchSingleTop = true }
+                    },
+                    // Hidden until seven taps on the version reveal it, or once it is in use.
+                    syncContent = if (syncUnlocked || syncOn) {
+                        { SyncSettingsSection(container.sync) }
+                    } else {
+                        null
+                    },
+                    onVersionTapped = {
+                        if (!syncUnlocked && syncTaps.tap(System.currentTimeMillis())) {
+                            scope.launch { container.preferences.setSyncUnlocked(true) }
+                            Toast.makeText(context, "Sync is now available in Settings", Toast.LENGTH_SHORT).show()
+                        }
                     },
                 )
             }

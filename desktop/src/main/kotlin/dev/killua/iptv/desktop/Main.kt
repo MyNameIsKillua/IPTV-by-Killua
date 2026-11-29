@@ -1144,7 +1144,7 @@ private fun ModeTab(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun BrandField(
+internal fun BrandField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,

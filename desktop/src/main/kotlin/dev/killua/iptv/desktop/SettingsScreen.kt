@@ -1,8 +1,12 @@
 package dev.killua.iptv.desktop
 
+import dev.killua.iptv.domain.sync.SyncStatus
+import dev.killua.iptv.domain.sync.SyncLogin
+import dev.killua.iptv.domain.sync.TapUnlock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -95,6 +99,14 @@ fun SettingsScreen(
     /** What the last asked-for check said, or null before one was asked for. */
     updateCheckMessage: String?,
     onCheckForUpdate: () -> Unit,
+    /** Whether this machine can seal the sync login, whether one is stored, and how it went. */
+    syncSupported: Boolean,
+    syncOn: Boolean,
+    syncStatus: SyncStatus,
+    /** Tries a login; the callback gets null when it worked, or what to say when it did not. */
+    onSyncConnect: (SyncLogin, (String?) -> Unit) -> Unit,
+    onSyncNow: () -> Unit,
+    onSyncOff: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     Column(
@@ -332,6 +344,19 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(18.dp))
 
+        // Hidden until revealed by seven taps on the version, or already in use: see TapUnlock.
+        if (preferences.syncUnlocked || syncOn) {
+            SyncCard(
+                supported = syncSupported,
+                on = syncOn,
+                status = syncStatus,
+                onConnect = onSyncConnect,
+                onSyncNow = onSyncNow,
+                onTurnOff = onSyncOff,
+            )
+            Spacer(Modifier.height(18.dp))
+        }
+
         SettingsCard("Artwork") {
             InfoRow("Kept on disk", megabytesOf(artworkBytes))
             Spacer(Modifier.height(12.dp))
@@ -442,7 +467,22 @@ fun SettingsScreen(
             // and made an update impossible to confirm by looking. Read from the same generated
             // resource the update check compares against, so this row and that decision can never
             // disagree about what is running.
-            InfoRow("Version", DesktopUpdateChecker.installedVersion())
+            val unlock = remember { TapUnlock() }
+            var revealed by remember { mutableStateOf(false) }
+            Box(
+                Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    if (!preferences.syncUnlocked && unlock.tap(System.currentTimeMillis())) {
+                        onPreferencesChange(preferences.copy(syncUnlocked = true))
+                        revealed = true
+                    }
+                },
+            ) { InfoRow("Version", DesktopUpdateChecker.installedVersion()) }
+            if (revealed) {
+                Text("Sync is now available, under Your data.", color = VioletBright, style = MaterialTheme.typography.bodyMedium)
+            }
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
@@ -762,3 +802,102 @@ private fun ActionButton(label: String, onClick: () -> Unit) {
 }
 
 private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy")
+
+/**
+ * Connecting this client to the owner's own sync server, and what the last sync did.
+ *
+ * The address is not shown once connected, for the same reason the provider's is not: a settings
+ * screen ends up in screenshots.
+ */
+@Composable
+private fun SyncCard(
+    supported: Boolean,
+    on: Boolean,
+    status: SyncStatus,
+    onConnect: (SyncLogin, (String?) -> Unit) -> Unit,
+    onSyncNow: () -> Unit,
+    onTurnOff: () -> Unit,
+) {
+    SettingsCard("Sync") {
+        if (!supported) {
+            Hint(
+                "Sync keeps its login sealed with Windows' own protection, which this system does " +
+                    "not have, so it is not offered here.",
+            )
+            return@SettingsCard
+        }
+        if (on) {
+            InfoRow("Status", syncStatusLine(status))
+            Spacer(Modifier.height(12.dp))
+            Row {
+                ActionButton(if (status == SyncStatus.Running) "Syncing…" else "Sync now") {
+                    if (status != SyncStatus.Running) onSyncNow()
+                }
+                Spacer(Modifier.width(10.dp))
+                ActionButton("Turn off sync", onClick = onTurnOff)
+            }
+            Spacer(Modifier.height(6.dp))
+            Hint(
+                "Runs when the library opens, shortly after anything changes, every five minutes, " +
+                    "and when the window closes. Progress, favourites, your list and recent " +
+                    "channels travel; each device keeps its own file on your server. Turning it off " +
+                    "forgets the login here and leaves the files on the server alone.",
+            )
+            return@SettingsCard
+        }
+        var address by remember { mutableStateOf("") }
+        var username by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        var message by remember { mutableStateOf<String?>(null) }
+        BrandField(address, { address = it }, "Server address, e.g. https://pi.your-tailnet.ts.net/")
+        Spacer(Modifier.height(8.dp))
+        BrandField(username, { username = it }, "Username")
+        Spacer(Modifier.height(8.dp))
+        BrandField(password, { password = it }, "Password", masked = true)
+        Spacer(Modifier.height(12.dp))
+        ActionButton(if (busy) "Connecting…" else "Connect") {
+            if (!busy) {
+                busy = true
+                message = null
+                onConnect(SyncLogin(address.trim(), username.trim(), password)) { problem ->
+                    busy = false
+                    message = problem
+                }
+            }
+        }
+        (message ?: (status as? SyncStatus.Failed)?.reason)?.let {
+            Spacer(Modifier.height(10.dp))
+            Text(it, color = VioletBright, style = MaterialTheme.typography.bodyMedium)
+        }
+        Spacer(Modifier.height(6.dp))
+        Hint(
+            "Your own server — for example a WebDAV share on your Raspberry Pi, reached over " +
+                "Tailscale. Connect the phone and your other computers to the same address and they " +
+                "stay in step, with no export and import. The password is sealed with Windows' own " +
+                "protection and goes nowhere but that server.",
+        )
+    }
+}
+
+private fun syncStatusLine(status: SyncStatus): String = when (status) {
+    SyncStatus.Off -> "Off"
+    SyncStatus.Waiting -> "Connected, not synced yet"
+    SyncStatus.Running -> "Syncing…"
+    is SyncStatus.Done -> buildString {
+        append("Synced at ${CLOCK.format(Instant.ofEpochMilli(status.atEpochMillis).atZone(ZoneId.systemDefault()))}")
+        append(
+            when (status.otherDevices) {
+                0 -> ", no other device yet"
+                1 -> " with 1 other device"
+                else -> " with ${status.otherDevices} other devices"
+            },
+        )
+        if (status.changed > 0) append(", ${status.changed} ${if (status.changed == 1) "change" else "changes"}")
+        if (status.skipped > 0) append(". ${status.skipped} file(s) from a newer version were skipped — update that device")
+    }
+    is SyncStatus.Failed ->
+        "Failed at ${CLOCK.format(Instant.ofEpochMilli(status.atEpochMillis).atZone(ZoneId.systemDefault()))}: ${status.reason}"
+}
+
+private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

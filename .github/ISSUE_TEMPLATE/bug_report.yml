@@ -34,8 +34,8 @@ body:
     id: version
     attributes:
       label: Which version?
-      description: "Settings → Updates → Version. For example: 1.0.6 (build 51)."
-      placeholder: "1.0.6"
+      description: "Settings → Updates → Version. For example: 1.0.7 (build 52)."
+      placeholder: "1.0.7"
     validations:
       required: true
 

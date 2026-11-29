@@ -102,6 +102,8 @@ data class DesktopPreferences(
     val updateCheckEnabled: Boolean = true,
     /** When it last asked, so launching four times in an evening asks once. */
     val updateCheckedAtMillis: Long = 0L,
+    /** Whether seven taps on the version have revealed Sync. See `TapUnlock`. */
+    val syncUnlocked: Boolean = false,
     val windowWidth: Int = DEFAULT_WIDTH,
     val windowHeight: Int = DEFAULT_HEIGHT,
     /**

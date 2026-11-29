@@ -31,6 +31,23 @@ data class UserDataExport(
     val seriesFavorites: List<MarkRecord> = emptyList(),
     val watchlist: List<WatchlistRecord> = emptyList(),
     val recentChannels: List<MarkRecord> = emptyList(),
+    /**
+     * Which installation wrote this, when the file is one device's copy in a sync folder. Null in a
+     * file someone exported by hand. A random id, not a name: it says nothing about the machine.
+     */
+    val deviceId: String? = null,
+    /**
+     * What is known to have been removed, and when — only ever written by sync.
+     *
+     * A list of what is present cannot say that something *stopped* being present: a favourite
+     * removed on the laptop is simply absent from the laptop's file, and absent is exactly what a
+     * device that has never heard of it looks like too. Without these the phone would hand it back
+     * on the next sync, forever. See `SyncReconciler`.
+     *
+     * Optional like every addition to this format, so the version did not move: a build that has
+     * never heard of it reads the rest of the file and, since import never deletes, ignores it.
+     */
+    val removed: List<RemovedRecord> = emptyList(),
 ) {
     val recordCount: Int
         get() = watchProgress.size + movieFavorites.size + seriesFavorites.size +
@@ -95,6 +112,20 @@ data class WatchlistRecord(
     val contentType: String,
     val contentId: String,
     val addedAtEpochMillis: Long,
+)
+
+/**
+ * Something that used to be in one of the five lists and was taken out, at [atEpochMillis].
+ *
+ * [kind] names the list — see `SyncKind` — and [contentType] is set only for the two lists whose
+ * rows are keyed by type as well as id (watch progress and the saved list).
+ */
+@Serializable
+data class RemovedRecord(
+    val kind: String,
+    val contentId: String,
+    val atEpochMillis: Long,
+    val contentType: String? = null,
 )
 
 /** What reading an export file produced. A file this app did not write must fail, not half-load. */

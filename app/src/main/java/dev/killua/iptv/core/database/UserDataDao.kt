@@ -59,6 +59,28 @@ interface UserDataDao {
 
     @Upsert
     suspend fun upsertRecentChannels(rows: List<RecentChannelEntity>)
+
+    // One row out of each list, for sync carrying a removal made on another device. Statements
+    // only: no table or column changes, so the schema and its version stay where they are.
+
+    @Query(
+        "DELETE FROM watch_progress WHERE accountId = :accountId AND contentType = :contentType AND contentId = :contentId",
+    )
+    suspend fun deleteWatchProgress(accountId: String, contentType: String, contentId: String)
+
+    @Query("DELETE FROM movie_favorites WHERE accountId = :accountId AND remoteStreamId = :id")
+    suspend fun deleteMovieFavorite(accountId: String, id: String)
+
+    @Query("DELETE FROM series_favorites WHERE accountId = :accountId AND remoteSeriesId = :id")
+    suspend fun deleteSeriesFavorite(accountId: String, id: String)
+
+    @Query(
+        "DELETE FROM watchlist WHERE accountId = :accountId AND contentType = :contentType AND contentId = :contentId",
+    )
+    suspend fun deleteWatchlist(accountId: String, contentType: String, contentId: String)
+
+    @Query("DELETE FROM recent_channels WHERE accountId = :accountId AND remoteStreamId = :id")
+    suspend fun deleteRecentChannel(accountId: String, id: String)
 }
 
 /** One row of the episode-to-series lookup the export needs. */

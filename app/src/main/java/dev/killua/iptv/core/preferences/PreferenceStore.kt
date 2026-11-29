@@ -36,6 +36,7 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val subtitleBackground = stringPreferencesKey("playback.subtitles.background")
         val introductionSeen = booleanPreferencesKey("onboarding.introduction_seen")
         val updateCheckEnabled = booleanPreferencesKey("updates.check_enabled")
+        val syncUnlocked = booleanPreferencesKey("sync.unlocked")
         val updateCheckedAtMillis = stringPreferencesKey("updates.checked_at_millis")
     }
 
@@ -191,6 +192,17 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setUpdateCheckEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.updateCheckEnabled] = enabled }
+    }
+
+    /** Whether seven taps on the version have revealed Sync. See `TapUnlock`. */
+    val syncUnlocked: Flow<Boolean> = dataStore.data
+        .catch { error ->
+            if (error is IOException) emit(androidx.datastore.preferences.core.emptyPreferences()) else throw error
+        }
+        .map { preferences -> preferences[Keys.syncUnlocked] ?: false }
+
+    suspend fun setSyncUnlocked(unlocked: Boolean) {
+        dataStore.edit { it[Keys.syncUnlocked] = unlocked }
     }
 
     /**

@@ -289,6 +289,8 @@ class SearchViewModelTest {
 
         override fun observeRecent(accountId: String, limit: Int) = flowOf(emptyList<LiveChannel>())
         override suspend fun getChannel(accountId: String, streamId: String): LiveChannel? = null
+        override suspend fun dropPlaylist(accountId: String, playlistSourceId: String) = Unit
+
         override suspend fun markRecent(accountId: String, streamId: String) = Unit
         override suspend fun hasCachedLibrary(accountId: String) = true
         override suspend fun refresh(

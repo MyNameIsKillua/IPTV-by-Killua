@@ -270,6 +270,15 @@ class FakeLiveDao : LiveDao {
         channels.removeAll { it.accountId == accountId && it.syncGeneration != generation }
     }
 
+    override suspend fun deleteChannelsOfPlaylist(accountId: String, sourceId: String) {
+        channels.removeAll { it.accountId == accountId && it.playlistSourceId == sourceId }
+    }
+
+    override suspend fun deleteCategoriesOfPlaylist(accountId: String, sourceId: String) {
+        // A shared category has a null source and matches nothing here, which is the point.
+        categories.removeAll { it.accountId == accountId && it.playlistSourceId == sourceId }
+    }
+
     override suspend fun deleteCategoriesForAccount(accountId: String) {
         categories.removeAll { it.accountId == accountId }
     }

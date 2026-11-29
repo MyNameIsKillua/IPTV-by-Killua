@@ -119,6 +119,28 @@ interface LiveDao {
     @Query("DELETE FROM live_channels WHERE accountId = :accountId AND syncGeneration != :generation")
     suspend fun deleteStaleChannels(accountId: String, generation: Long)
 
+    /**
+     * Everything one playlist put in the library, for when it is removed or switched off.
+     *
+     * Without this the channels of a playlist someone just removed stay on screen and keep playing
+     * until the next refresh sweeps them - which reads as the removal not having worked.
+     *
+     * A scan rather than an index lookup, deliberately: see `LiveChannelEntity.playlistSourceId`
+     * for why this table does not carry a fifth index for an action that happens on a press.
+     */
+    @Query("DELETE FROM live_channels WHERE accountId = :accountId AND playlistSourceId = :sourceId")
+    suspend fun deleteChannelsOfPlaylist(accountId: String, sourceId: String)
+
+    /**
+     * The categories that belonged to that playlist alone.
+     *
+     * A category two playlists shared has a null source and is left standing, which is correct: the
+     * other playlist's channels are still in it. Its attribution is repaired on the next refresh,
+     * when only one playlist is left to claim it.
+     */
+    @Query("DELETE FROM live_categories WHERE accountId = :accountId AND playlistSourceId = :sourceId")
+    suspend fun deleteCategoriesOfPlaylist(accountId: String, sourceId: String)
+
     @Query("DELETE FROM live_categories WHERE accountId = :accountId")
     suspend fun deleteCategoriesForAccount(accountId: String)
 

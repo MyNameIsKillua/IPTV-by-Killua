@@ -668,12 +668,37 @@ WHILE-UNFOCUSED exclusiveFullscreen=true   iconified=true    <- Windows minimize
 AFTER-LEAVE     placement=Maximized        iconified=true    <- and it stayed there
 ```
 
-The replacement is an **undecorated second window** the size of the screen the main window is on,
-always-on-top while it exists so it covers the taskbar. It is an ordinary window, so it behaves like
-one: nothing minimizes it, and closing it is closing a window. This is what every video player on
-Windows actually does.
+The replacement is an **undecorated second window** the size of the screen the main window is on.
+It is an ordinary window, so it behaves like one: nothing minimizes it, and closing it is closing a
+window. This is what every video player on Windows actually does.
 
-It is only possible because of how the picture is drawn. libvlc renders into a buffer that Compose
+**It is not always-on-top any more**, and that was the second fix, on 29 November 2026. Always-on-top
+was how it first got over the taskbar, and it got over everything else with it: alt-tab to a browser
+and the browser opened *behind* the picture, and notifications never showed. The owner asked for it
+to behave like a browser playing a video full-screen, and that is now how it gets over the taskbar
+too. `WindowsChrome` does two things when the window opens:
+
+- **`coverMonitor`** sizes it to the monitor's own rectangle in physical pixels. AWT places it in
+  scaled coordinates, and at some scale factors the round trip lands one pixel short — 3840 wide at
+  175% comes back as 3839. Windows only lets a window over the taskbar if it covers the *whole*
+  monitor, so one pixel short is a very large window with a taskbar across its bottom.
+- **`markFullscreen`** calls `ITaskbarList2::MarkFullscreenWindow`, the documented way to say the
+  same thing explicitly: while this window is the active one the taskbar goes to the bottom of the
+  pile, and the moment anything else is activated it comes back and that window goes in front.
+
+Measured on the owner's machine against the synthetic provider, at 2560×1440 and 100%: the window's
+rectangle was exactly `0,0,2560,1440`, not topmost, and foreground; a Notepad window activated over
+it **appeared in front of the picture**; a click on the picture brought the player back, still
+full-screen and not minimized. The taskbar half could not be watched there, because that machine
+hides its taskbar automatically.
+
+Leaving fullscreen now **brings the main window to the front**. When the fullscreen window goes,
+Windows activates whatever was active before it, and once other windows can go in front of the
+picture that is often the browser someone glanced at — which then covered the windowed player they
+had just asked for. Measured the same way: after a detour through Notepad, leaving fullscreen left
+the main window in the foreground.
+
+The second window is only possible because of how the picture is drawn. libvlc renders into a buffer that Compose
 paints as an ordinary image, so the video is not an AWT component nailed to one window — moving it
 between windows costs nothing and does not interrupt playback. The browsing window carries on
 existing behind it, which is what keeps every piece of screen state alive across a toggle;
@@ -684,6 +709,18 @@ window cannot be shown again.)
 Both windows share **one** key handler, because a client where space pauses in one window and types
 a space in the other would be worse than one with no keys at all. `F1` draws its panel over whichever
 window is on top.
+
+### The title bar is dark
+
+The main window's caption is drawn by Windows, not by Compose, and Windows draws it white unless told
+otherwise — a bright strip over a film playing in a window, on a client that is dark everywhere else.
+`WindowsChrome.darkenTitleBar` turns on immersive dark mode (DWM attribute 20, or 19 on the Windows 10
+builds from before 20H1) and, on Windows 11, sets the caption to the brand's `NIGHT` so the title bar
+and the picture under it read as one surface. Windows 10 refuses the colour and keeps the dark grey,
+which is still what was asked for. It is applied when the window gets its native handle, before it is
+first painted, so it does not flash white. Every one of these calls fails silently — off Windows, on
+an older build, or without JNA — because a title bar colour is never worth a client that will not
+start.
 
 ### Keys
 

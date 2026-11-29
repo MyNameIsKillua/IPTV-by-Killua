@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAddCheck
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.FileDownload
@@ -94,7 +95,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun SettingsRoute(viewModel: SettingsViewModel) {
+fun SettingsRoute(viewModel: SettingsViewModel, onOpenPlaylists: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val theme by viewModel.themeMode.collectAsStateWithLifecycle()
     val pip by viewModel.pictureInPictureEnabled.collectAsStateWithLifecycle()
@@ -183,6 +184,7 @@ fun SettingsRoute(viewModel: SettingsViewModel) {
         onRefresh = viewModel::refreshLibrary,
         onReconnect = viewModel::reconnect,
         onRename = viewModel::rename,
+        onOpenPlaylists = onOpenPlaylists,
         onLogout = viewModel::logout,
     )
 }
@@ -252,6 +254,7 @@ fun SettingsScreen(
     onRefresh: () -> Unit,
     onReconnect: () -> Unit,
     onRename: (String) -> Unit,
+    onOpenPlaylists: () -> Unit,
     onLogout: () -> Unit,
 ) {
     var confirmLogout by remember { mutableStateOf(false) }
@@ -433,6 +436,19 @@ fun SettingsScreen(
                 )
             }
             item { SectionTitle("Library") }
+            item {
+                ListItem(
+                    headlineContent = { Text("Playlists") },
+                    supportingContent = {
+                        Text(
+                            "Keep several .m3u playlists side by side, and switch one off " +
+                                "without giving it up.",
+                        )
+                    },
+                    leadingContent = { Icon(Icons.AutoMirrored.Outlined.PlaylistAddCheck, null) },
+                    modifier = Modifier.clickable(onClick = onOpenPlaylists),
+                )
+            }
             item {
                 ListItem(
                     headlineContent = { Text("Refresh IPTV library") },

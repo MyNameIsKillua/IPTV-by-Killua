@@ -27,6 +27,8 @@ import dev.killua.iptv.domain.model.LiveChannel
 import dev.killua.iptv.domain.model.StreamHeaders
 import dev.killua.iptv.domain.model.LiveCategory
 import dev.killua.iptv.domain.model.LibrarySource
+import dev.killua.iptv.domain.playlist.PlaylistSource
+import dev.killua.iptv.domain.playlist.PlaylistSources
 
 /**
  * Covers the account-scoped write path of the live library. Provider traffic is served by
@@ -93,9 +95,18 @@ class DefaultLiveRepositoryTest {
                 ),
             ),
             playlistSource = playlistSource,
+            enabledPlaylists = { enabledPlaylists },
             nowMillis = { clockMillis },
         )
     }
+
+    /**
+     * What the playlists screen would say is switched on.
+     *
+     * Empty by default, which is how every test written before playlists were a list behaves: the
+     * refresh falls back to reading the one the viewer signed in with.
+     */
+    private var enabledPlaylists: List<PlaylistSource> = emptyList()
 
     /**
      * Stands in for a playlist file, so these tests never open a socket for one.
@@ -106,8 +117,19 @@ class DefaultLiveRepositoryTest {
     private class FakePlaylistSource : LiveListingSource {
         var channels: List<LiveChannel>? = null
 
+        /** Per address, for the tests that read more than one playlist. Falls back to [channels]. */
+        val byUrl = mutableMapOf<String, List<LiveChannel>>()
+
+        /** Every address opened, in order, so a test can prove they were read one at a time. */
+        val opened = mutableListOf<String>()
+
+        /** Addresses that should throw when read, for the half-way failure case. */
+        val failing = mutableSetOf<String>()
+
         override suspend fun liveCategories(credentials: XtreamCredentials): List<LiveCategory> {
-            check(channels != null) { "This test did not mean to read a playlist" }
+            check(channels != null || byUrl.isNotEmpty()) {
+                "This test did not mean to read a playlist"
+            }
             // A playlist lists none up front; the groups are inside the entries.
             return emptyList()
         }
@@ -116,7 +138,10 @@ class DefaultLiveRepositoryTest {
             credentials: XtreamCredentials,
             block: suspend (Sequence<LiveChannel>) -> T,
         ): T {
-            val listing = checkNotNull(channels) { "This test did not mean to read a playlist" }
+            opened += credentials.serverUrl
+            if (credentials.serverUrl in failing) error("that playlist could not be read")
+            val listing = byUrl[credentials.serverUrl]
+                ?: checkNotNull(channels) { "This test did not mean to read a playlist" }
             return block(listing.asSequence())
         }
     }
@@ -146,6 +171,210 @@ class DefaultLiveRepositoryTest {
         // A playlist has no category ids of its own, so the group title is both.
         assertThat(liveDao.categories.map { it.remoteCategoryId })
             .containsExactly("News", "Sport").inOrder()
+    }
+
+    @Test
+    fun `a playlist refresh records which playlist every row came from`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = "https://lists.example/one.m3u"
+        playlistSource.channels = listOf(
+            playlistChannel(id = "a1", name = "Erstes", group = "News"),
+            playlistChannel(id = "a2", name = "Zweites", group = null),
+        )
+
+        repository.refresh(ACCOUNT)
+
+        // Derived from the address rather than looked up anywhere: a source's identity is its
+        // address, hashed, so the credentials the refresh already holds are the whole answer.
+        val expected = PlaylistSources.identityOf("https://lists.example/one.m3u")
+        assertThat(liveDao.channels.map { it.playlistSourceId })
+            .containsExactly(expected, expected)
+        // With one playlist a category is always that playlist's; null would mean "several".
+        assertThat(liveDao.categories.single().playlistSourceId).isEqualTo(expected)
+    }
+
+    @Test
+    fun `two switched-on playlists become one library`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = KITCHEN_URL
+        playlistSource.byUrl[KITCHEN_URL] = listOf(
+            playlistChannel(id = "k1", name = "Küche eins", group = "News"),
+            playlistChannel(id = "k2", name = "Küche zwei", group = "Sport"),
+        )
+        playlistSource.byUrl[BEDROOM_URL] = listOf(
+            playlistChannel(id = "b1", name = "Schlaf eins", group = "News"),
+            playlistChannel(id = "b2", name = "Schlaf zwei", group = "Doku"),
+        )
+        enabledPlaylists = listOf(playlist(KITCHEN_URL), playlist(BEDROOM_URL))
+
+        val result = repository.refresh(ACCOUNT)
+
+        assertThat(result.channelCount).isEqualTo(4)
+        assertThat(liveDao.channels.map { it.name })
+            .containsExactly("Küche eins", "Küche zwei", "Schlaf eins", "Schlaf zwei")
+        // Read one after another, never composed: holding an open response per playlist while the
+        // first drains is what the read timeout would kill.
+        assertThat(playlistSource.opened).containsExactly(KITCHEN_URL, BEDROOM_URL).inOrder()
+    }
+
+    @Test
+    fun `each channel remembers which playlist it came from`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = KITCHEN_URL
+        playlistSource.byUrl[KITCHEN_URL] =
+            listOf(playlistChannel(id = "k1", name = "Küche eins", group = "News"))
+        playlistSource.byUrl[BEDROOM_URL] =
+            listOf(playlistChannel(id = "b1", name = "Schlaf eins", group = "News"))
+        enabledPlaylists = listOf(playlist(KITCHEN_URL), playlist(BEDROOM_URL))
+
+        repository.refresh(ACCOUNT)
+
+        assertThat(liveDao.channels.associate { it.name to it.playlistSourceId }).containsExactly(
+            "Küche eins", PlaylistSources.identityOf(KITCHEN_URL),
+            "Schlaf eins", PlaylistSources.identityOf(BEDROOM_URL),
+        )
+    }
+
+    @Test
+    fun `a group both playlists use becomes one category belonging to neither`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = KITCHEN_URL
+        playlistSource.byUrl[KITCHEN_URL] = listOf(
+            playlistChannel(id = "k1", name = "Küche eins", group = "News"),
+            playlistChannel(id = "k2", name = "Küche zwei", group = "Sport"),
+        )
+        playlistSource.byUrl[BEDROOM_URL] =
+            listOf(playlistChannel(id = "b1", name = "Schlaf eins", group = "News"))
+        enabledPlaylists = listOf(playlist(KITCHEN_URL), playlist(BEDROOM_URL))
+
+        repository.refresh(ACCOUNT)
+
+        assertThat(liveDao.categories.map { it.name }).containsExactly("News", "Sport").inOrder()
+        val byName = liveDao.categories.associateBy { it.name }
+        assertThat(byName.getValue("News").playlistSourceId).isNull()
+        assertThat(byName.getValue("Sport").playlistSourceId)
+            .isEqualTo(PlaylistSources.identityOf(KITCHEN_URL))
+    }
+
+    @Test
+    fun `a switched-off playlist is not read at all`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = KITCHEN_URL
+        playlistSource.byUrl[KITCHEN_URL] =
+            listOf(playlistChannel(id = "k1", name = "Küche eins", group = "News"))
+        playlistSource.byUrl[BEDROOM_URL] =
+            listOf(playlistChannel(id = "b1", name = "Schlaf eins", group = "News"))
+        // The viewer switched the kitchen one off, even though it is the one they signed in with.
+        enabledPlaylists = listOf(playlist(BEDROOM_URL))
+
+        repository.refresh(ACCOUNT)
+
+        assertThat(playlistSource.opened).containsExactly(BEDROOM_URL)
+        assertThat(liveDao.channels.map { it.name }).containsExactly("Schlaf eins")
+    }
+
+    @Test
+    fun `one playlist failing leaves the previous library whole rather than half replaced`() =
+        runTest {
+            vault.source = LibrarySource.Playlist
+            vault.serverUrl = KITCHEN_URL
+            playlistSource.byUrl[KITCHEN_URL] =
+                listOf(playlistChannel(id = "k1", name = "Küche eins", group = "News"))
+            enabledPlaylists = listOf(playlist(KITCHEN_URL))
+            repository.refresh(ACCOUNT)
+            val before = liveDao.channels.map { it.remoteStreamId }
+
+            // Now a second playlist is added and it cannot be read. The first still can.
+            playlistSource.byUrl[BEDROOM_URL] = emptyList()
+            playlistSource.failing += BEDROOM_URL
+            enabledPlaylists = listOf(playlist(KITCHEN_URL), playlist(BEDROOM_URL))
+
+            runCatching { repository.refresh(ACCOUNT) }
+
+            // The transaction wrapped both reads, so nothing of this attempt landed. A library
+            // half old and half new would be worse than one that is simply not newer.
+            assertThat(liveDao.channels.map { it.remoteStreamId }).isEqualTo(before)
+        }
+
+    @Test
+    fun `an empty list of playlists still reads the one signed in with`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = KITCHEN_URL
+        playlistSource.byUrl[KITCHEN_URL] =
+            listOf(playlistChannel(id = "k1", name = "Küche eins", group = "News"))
+        // Nothing adopted yet. Indistinguishable from "all switched off" here, and guessing this
+        // way costs one playlist while guessing the other way empties the library.
+        enabledPlaylists = emptyList()
+
+        repository.refresh(ACCOUNT)
+
+        assertThat(liveDao.channels.map { it.name }).containsExactly("Küche eins")
+    }
+
+    @Test
+    fun `dropping a playlist takes its channels out without waiting for a refresh`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = KITCHEN_URL
+        playlistSource.byUrl[KITCHEN_URL] = listOf(
+            playlistChannel(id = "k1", name = "Küche eins", group = "Küchengruppe"),
+        )
+        playlistSource.byUrl[BEDROOM_URL] = listOf(
+            playlistChannel(id = "b1", name = "Schlaf eins", group = "Schlafgruppe"),
+        )
+        enabledPlaylists = listOf(playlist(KITCHEN_URL), playlist(BEDROOM_URL))
+        repository.refresh(ACCOUNT)
+
+        repository.dropPlaylist(ACCOUNT, PlaylistSources.identityOf(BEDROOM_URL))
+
+        assertThat(liveDao.channels.map { it.name }).containsExactly("Küche eins")
+        assertThat(liveDao.categories.map { it.name }).containsExactly("Küchengruppe")
+    }
+
+    @Test
+    fun `dropping a playlist leaves a category the other one also fills`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = KITCHEN_URL
+        playlistSource.byUrl[KITCHEN_URL] =
+            listOf(playlistChannel(id = "k1", name = "Küche eins", group = "News"))
+        playlistSource.byUrl[BEDROOM_URL] =
+            listOf(playlistChannel(id = "b1", name = "Schlaf eins", group = "News"))
+        enabledPlaylists = listOf(playlist(KITCHEN_URL), playlist(BEDROOM_URL))
+        repository.refresh(ACCOUNT)
+
+        repository.dropPlaylist(ACCOUNT, PlaylistSources.identityOf(BEDROOM_URL))
+
+        // News belonged to neither alone, so it stays - the kitchen's channel is still in it.
+        // Emptying it would have shown a category with nothing behind it.
+        assertThat(liveDao.categories.map { it.name }).containsExactly("News")
+        assertThat(liveDao.channels.map { it.name }).containsExactly("Küche eins")
+    }
+
+    @Test
+    fun `dropping a playlist after logout is rejected like every other account write`() = runTest {
+        vault.source = LibrarySource.Playlist
+        vault.serverUrl = KITCHEN_URL
+        playlistSource.byUrl[KITCHEN_URL] =
+            listOf(playlistChannel(id = "k1", name = "Küche eins", group = "News"))
+        enabledPlaylists = listOf(playlist(KITCHEN_URL))
+        repository.refresh(ACCOUNT)
+        vault.accountId = "somebody-else"
+
+        val failure = runCatching {
+            repository.dropPlaylist(ACCOUNT, PlaylistSources.identityOf(KITCHEN_URL))
+        }.exceptionOrNull()
+
+        assertThat(failure).isInstanceOf(AppFailureException::class.java)
+        assertThat(liveDao.channels.map { it.name }).containsExactly("Küche eins")
+    }
+
+    @Test
+    fun `an Xtream refresh records no playlist, because the question does not apply`() = runTest {
+        // The default fixtures are an Xtream listing; see setUp.
+        repository.refresh(ACCOUNT)
+
+        assertThat(liveDao.channels).isNotEmpty()
+        assertThat(liveDao.channels.mapNotNull { it.playlistSourceId }).isEmpty()
+        assertThat(liveDao.categories.mapNotNull { it.playlistSourceId }).isEmpty()
     }
 
     @Test
@@ -428,8 +657,20 @@ class DefaultLiveRepositoryTest {
         assertThat(epgRequests).isEqualTo(2)
     }
 
+    /** A source as the playlists screen would hold it. Only id and url reach the refresh. */
+    private fun playlist(url: String) = PlaylistSource(
+        id = PlaylistSources.identityOf(url),
+        url = url,
+        name = "",
+        isEnabled = true,
+        isCleartext = false,
+        addedAtEpochMillis = 0L,
+    )
+
     private companion object {
         const val ACCOUNT = "account-under-test"
+        const val KITCHEN_URL = "https://lists.example/kitchen.m3u"
+        const val BEDROOM_URL = "https://lists.example/bedroom.m3u"
 
         const val EPG_JSON = """
             {"epg_listings":[

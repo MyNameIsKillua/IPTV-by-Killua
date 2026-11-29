@@ -579,6 +579,150 @@ class MigrationTest {
     }
 
     @Test
+    fun migrate10To11_addsTheEmptyPlaylistListAndDisturbsNothing() {
+        helper.createDatabase(TEST_DB, 10).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO accounts (
+                    accountId, displayName, status, expiresAtEpochSeconds, activeConnections,
+                    maximumConnections, serverTimezone, allowedOutputFormats,
+                    lastValidatedAtEpochMillis, lastLiveSyncAtEpochMillis
+                ) VALUES ('account-1', 'Wohnzimmer', 'Active', 4102444800, 1, 2, 'Europe/Berlin',
+                          'm3u8,ts', 1234, 5678)
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO live_channels (
+                    accountId, remoteStreamId, remoteCategoryId, name, sortName, logoUrl,
+                    epgChannelId, containerExtension, languageTag, providerOrder, syncGeneration,
+                    directSource, streamUserAgent, streamReferrer
+                ) VALUES ('account-1', '77', '5', 'DE | Beispiel HD', 'de | beispiel hd', NULL,
+                          NULL, 'ts', 'de', 3, 42, NULL, NULL, NULL)
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO watch_progress (
+                    accountId, contentType, contentId, positionMs, durationMs, completed,
+                    updatedAtEpochMillis
+                ) VALUES ('account-1', 'movie', '501', 61000, 5400000, 0, 9000)
+                """.trimIndent(),
+            )
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 11, true, MIGRATION_10_11)
+
+        // The account someone is signed in to is untouched, and so is everything under it. The new
+        // table is about which libraries they keep, not about which one is open.
+        db.query("SELECT displayName, lastLiveSyncAtEpochMillis FROM accounts").use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getString(0)).isEqualTo("Wohnzimmer")
+            assertThat(cursor.getLong(1)).isEqualTo(5678)
+        }
+        db.query("SELECT name FROM live_channels WHERE remoteStreamId = '77'").use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getString(0)).isEqualTo("DE | Beispiel HD")
+        }
+        db.query("SELECT positionMs FROM watch_progress WHERE contentId = '501'").use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getLong(0)).isEqualTo(61000)
+        }
+
+        // Empty on purpose: nothing reads this table yet, so a row invented here would be a value
+        // no version has ever validated. The slice that reads it adopts the signed-in playlist.
+        db.query("SELECT COUNT(*) FROM playlist_sources").use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getInt(0)).isEqualTo(0)
+        }
+
+        // And the shape the list needs actually holds: two entries, one of them switched off.
+        db.execSQL(
+            """
+            INSERT INTO playlist_sources (
+                sourceId, url, name, isEnabled, isCleartext, addedAtEpochMillis
+            ) VALUES ('a1b2', 'https://lists.example/one.m3u', 'Küche', 1, 0, 1000),
+                     ('c3d4', 'http://lists.example/two.m3u', '', 0, 1, 2000)
+            """.trimIndent(),
+        )
+        db.query(
+            "SELECT sourceId, name, isEnabled, isCleartext FROM playlist_sources " +
+                "ORDER BY addedAtEpochMillis ASC, sourceId ASC",
+        ).use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getString(0)).isEqualTo("a1b2")
+            assertThat(cursor.getString(1)).isEqualTo("Küche")
+            assertThat(cursor.getInt(2)).isEqualTo(1)
+            assertThat(cursor.getInt(3)).isEqualTo(0)
+            assertThat(cursor.moveToNext()).isTrue()
+            assertThat(cursor.getString(1)).isEmpty()
+            assertThat(cursor.getInt(2)).isEqualTo(0)
+            assertThat(cursor.getInt(3)).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun migrate11To12_namesTheSourceWithoutTouchingAnyChannel() {
+        helper.createDatabase(TEST_DB, 11).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO live_categories (
+                    accountId, remoteCategoryId, name, sortOrder, syncGeneration
+                ) VALUES ('account-1', '7', 'Nachrichten', 0, 42)
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO live_channels (
+                    accountId, remoteStreamId, remoteCategoryId, name, sortName, logoUrl,
+                    epgChannelId, containerExtension, languageTag, providerOrder, syncGeneration,
+                    directSource, streamUserAgent, streamReferrer
+                ) VALUES ('account-1', '77', '7', 'DE | Beispiel HD', 'de | beispiel hd', NULL,
+                          NULL, 'ts', 'de', 3, 42, NULL, NULL, NULL)
+                """.trimIndent(),
+            )
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 12, true, MIGRATION_11_12)
+
+        // Null on both, and not as a placeholder: an Xtream listing has one source by definition,
+        // and a library written before playlists were a list came from the one that was the
+        // session. There is nothing to backfill either from.
+        db.query("SELECT name, playlistSourceId FROM live_categories").use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getString(0)).isEqualTo("Nachrichten")
+            assertThat(cursor.isNull(1)).isTrue()
+        }
+        db.query(
+            "SELECT name, sortName, languageTag, playlistSourceId FROM live_channels " +
+                "WHERE remoteStreamId = '77'",
+        ).use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getString(0)).isEqualTo("DE | Beispiel HD")
+            assertThat(cursor.getString(1)).isEqualTo("de | beispiel hd")
+            assertThat(cursor.getString(2)).isEqualTo("de")
+            assertThat(cursor.isNull(3)).isTrue()
+        }
+
+        // And two playlists can now carry a category of the same name without colliding, which is
+        // the case the column exists for.
+        db.execSQL(
+            """
+            INSERT INTO live_categories (
+                accountId, remoteCategoryId, name, sortOrder, syncGeneration, playlistSourceId
+            ) VALUES ('account-1', 'a1b2:News', 'News', 1, 42, 'a1b2'),
+                     ('account-1', 'c3d4:News', 'News', 2, 42, 'c3d4')
+            """.trimIndent(),
+        )
+        db.query(
+            "SELECT COUNT(*) FROM live_categories WHERE name = 'News'",
+        ).use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getInt(0)).isEqualTo(2)
+        }
+    }
+
+    @Test
     fun migrate1To8_runsEveryStepInSequence() {
         helper.createDatabase(TEST_DB, 1).use { db ->
             db.execSQL(

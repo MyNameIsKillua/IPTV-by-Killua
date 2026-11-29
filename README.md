@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 1.0.5" src="https://img.shields.io/badge/version-1.0.5-7C3AED">
+  <img alt="Version 1.0.6" src="https://img.shields.io/badge/version-1.0.6-7C3AED">
   <img alt="Android 8.0 or newer" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white">
   <img alt="Windows 10 or newer" src="https://img.shields.io/badge/Windows-10%2B-0078D4?logo=windows&logoColor=white">
   <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white">
@@ -155,10 +155,10 @@ Everything is on the [releases page](../../releases).
 
 | Your device | Download |
 | --- | --- |
-| Android phone or tablet | `Killua-IPTV-Android-1.0.5.apk` |
-| **Fire TV Stick / Android TV** | `Killua-IPTV-Android-1.0.5.apk` — the same file |
-| Windows, installed | `Killua-IPTV-Windows-1.0.5.msi` |
-| Windows, no installer | `Killua-IPTV-Windows-1.0.5.zip` |
+| Android phone or tablet | `Killua-IPTV-Android-1.0.6.apk` |
+| **Fire TV Stick / Android TV** | `Killua-IPTV-Android-1.0.6.apk` — the same file |
+| Windows, installed | `Killua-IPTV-Windows-1.0.6.msi` |
+| Windows, no installer | `Killua-IPTV-Windows-1.0.6.zip` |
 
 > [!NOTE]
 > Nothing here is signed by a certificate authority, so Windows and Android both warn before
@@ -210,7 +210,7 @@ A television has no file manager, so pick one of these.
 4. The television asks whether to trust the computer — tick **Always allow**, accept, then:
 
    ```bash
-   adb install Killua-IPTV-Android-1.0.5.apk
+   adb install Killua-IPTV-Android-1.0.6.apk
    ```
 
 It lands on the Fire TV home screen under **Apps & Channels**, at the end of the row.
@@ -224,7 +224,7 @@ It lands on the Fire TV home screen under **Apps & Channels**, at the end of the
 **Needs** [VLC](https://www.videolan.org/vlc/). The client plays through libvlc and does not bundle
 it; without VLC it starts and says so rather than failing at the first channel.
 
-**The installer** — `Killua-IPTV-Windows-1.0.5.msi`
+**The installer** — `Killua-IPTV-Windows-1.0.6.msi`
 
 Two dialogs come first and both are expected:
 
@@ -236,7 +236,7 @@ Two dialogs come first and both are expected:
 Uninstalling removes the program and **keeps** `%LOCALAPPDATA%\KilluaIPTV` — your watch history,
 favourites and list. Reinstalling finds them again.
 
-**Or without installing** — `Killua-IPTV-Windows-1.0.5.zip`
+**Or without installing** — `Killua-IPTV-Windows-1.0.6.zip`
 
 Unpack it anywhere and run `Killua IPTV.exe`. Same program, no installer, no administrator prompt.
 
@@ -328,6 +328,27 @@ host, so a playlist cannot aim the program at something on your own network.
 Channels that need one carry their `http-user-agent` and `http-referrer` through to the player.
 Without those, roughly one channel in sixteen of a public playlist answers 403 — which looks exactly
 like a stream that is simply broken.
+
+### Several playlists at once
+
+**Settings → Library → Playlists**, on Android. Add up to ten `.m3u` addresses and their channels
+appear in one list, with groups of the same name folded together — two playlists that both have
+*News* give you one *News* holding both.
+
+Each one can be **switched off without being given up**. That is the difference worth knowing:
+switching a playlist off takes its channels out of the library and keeps everything you have marked
+and how far you have watched. Removing it does not. Switching one back on needs a refresh, because
+its channels were never downloaded.
+
+An address is opened once when you add it, to check that it really is a playlist — nothing is saved
+if it is not. Only the host is ever shown on screen, never the whole address, because a provider's
+playlist address carries the account inside it.
+
+> [!NOTE]
+> **A Kodi repository address is not a playlist address.** Those hold add-ons — programs — rather
+> than channels, so there is nothing in one for this to read. Killua IPTV takes `.m3u` playlists and
+> Xtream accounts, which is the same thing Kodi's own IPTV Simple Client takes: anything that works
+> there works here, unchanged.
 
 One saved account at a time. Killua IPTV does not bypass DRM, access controls, or provider
 connection limits.

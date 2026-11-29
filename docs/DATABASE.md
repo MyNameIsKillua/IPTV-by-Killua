@@ -285,15 +285,85 @@ the reference account, now also on a television stick with 922MB of RAM in total
 The schema moved before anything on Android writes to it, the same order Gate 3 used. Adding a
 column later would be a second migration over those same rows for nothing.
 
+## Room schema version 11
+
+Version 11 adds one table, `playlist_sources`, keyed by `sourceId` with `url`, `name`, `isEnabled`,
+`isCleartext` and `addedAtEpochMillis`. It is the list of playlists the viewer keeps, as opposed to
+the one they are signed in to.
+
+**It is the only table here not scoped by `accountId`, and that is the point.** Every other table
+describes the contents of one account; this one is the list of libraries the viewer has, and it has
+to outlive any of them — removing one playlist must not take the others with it. For the same
+reason `PlaylistSourceDao` has no `deleteAll`: signing out clears what is scoped to the account, the
+playlists are not, and a method that tempted a caller to clear them alongside one would be a way to
+lose the list by accident.
+
+`sourceId` is `PlaylistSources.identityOf(url)` — the canonical address, SHA-256, first 32 hex
+characters — and it doubles as the `playlistSourceId` the source's rows carry. Never a random id:
+`loginWithPlaylist` mints a `UUID.randomUUID()`, and the cost is invisible until someone removes a
+playlist and adds it back, at which point the second one is a different account and everything they
+had watched under the first is deleted as another account's data.
+
+`name` is not nullable, unlike `accounts.displayName`. That column was added to rows that already
+existed, where null was the only honest value. This table is new, so there are no rows without a
+name to describe, and one spelling of "no name" beats two.
+
+`MIGRATION_10_11` creates the table and nothing else. It starts empty on purpose, including for
+someone already signed in to a playlist: a migration that invented a row would be writing a value no
+version had ever validated, and would have to guess at a name. `PlaylistAdoption` puts the
+signed-in playlist in afterwards, where the account is in front of it with the address the sign-in
+canonicalised. Storage is not a promise that a value is still valid, so `PlaylistSources.restore`
+re-checks every stored address against the current `StreamUrlPolicy` on the way back in.
+
+## Room schema version 12
+
+Version 12 adds one nullable column, `playlistSourceId`, to both `live_categories` and
+`live_channels`: which playlist a row came from.
+
+Null for every Xtream row — a provider's listing has one source by definition — and for every row
+written before playlists could be kept as a list. A plain `ADD COLUMN` gives exactly that, so
+nothing is backfilled and nothing is rewritten.
+
+**Neither column is indexed, deliberately.** The obvious use — taking one playlist's rows out again,
+which `deleteChannelsOfPlaylist` does — is a scan of six figures of rows, but it happens on an
+explicit press and at most once. An index would instead be maintained on every insert of every
+refresh, which on `live_channels` is where the time on a television stick actually goes. Replacing a
+playlist's rows during a refresh uses `syncGeneration`, the mechanism this table already replaces
+itself with.
+
+On a category the column carries one more meaning: **null also means "several"**. Two playlists can
+each carry a `group-title` of "News", and a playlist category is keyed by its own name, so they
+merge into one category holding both their channels. `MergedCategories` folds them and records the
+source only when exactly one playlist contributed. That is why `deleteCategoriesOfPlaylist` leaves a
+shared category standing — the other playlist's channels are still in it — and why its attribution
+is repaired on the next refresh, when only one playlist is left to claim it.
+
+Channels need no equivalent rule: a playlist channel's id is a hash of its address, so the same
+channel in two playlists writes the same key and one row survives. Detecting that in Kotlin would
+mean holding every channel id of every source, which at ten sources is the heap exhaustion
+`v0.2.0-alpha.2` already met once.
+
 ## Migrations
 
-Room schema export is enabled and KSP writes schemas under `app/schemas` during builds. Version 1 is the initial schema, version 2 adds Movies, version 3 adds the live sort key, version 4 adds the live language, version 5 adds Series, version 6 adds Series favorites, version 7 rewrites the sort keys without touching the schema, version 8 adds the saved list, version 9 names the account, and version 10 gives a channel room for its own address. All ten exported schemas are retained in source control. There is no destructive-migration fallback.
+Room schema export is enabled and KSP writes schemas under `app/schemas` during builds. Version 1 is the initial schema, version 2 adds Movies, version 3 adds the live sort key, version 4 adds the live language, version 5 adds Series, version 6 adds Series favorites, version 7 rewrites the sort keys without touching the schema, version 8 adds the saved list, version 9 names the account, version 10 gives a channel room for its own address, version 11 adds the list of playlists the viewer keeps, and version 12 records which playlist a row came from. All twelve exported schemas are retained in source control. There is no destructive-migration fallback.
 
-`MIGRATION_1_2` through `MIGRATION_9_10` are registered in the database builder and covered by `app/src/androidTest/.../MigrationTest.kt`. It seeds a version 1 database with account, category, channel, and recent-channel rows and asserts they survive; seeds a version 2 database and asserts that `sortName` is backfilled while recent channels, favorites, and watch progress are untouched; seeds a version 3 database and asserts that a channel inherits its category's language while one under an untagged category stays null; seeds a version 4 database and asserts the Series tables appear empty and writable while live, favorite, and progress rows are untouched, including an episode progress row alongside a movie one; seeds a version 5 database and asserts `series_favorites` accepts a row while nothing existing moves; seeds a version 6 database and asserts each listing table's `sortName` is folded while the displayed `name` is left alone; seeds a version 7 database and asserts the `watchlist` table accepts a row while nothing existing moves; seeds a version 8 database and asserts the new name column starts null while everything the account already held survives; seeds a version 9 database and asserts an existing channel keeps its name, sort key, language and order with all three new columns null, then that a playlist channel with an address and headers can be written beside it; and runs chained 1→4, 1→5, 1→6, 1→7, 1→8, and 1→9 upgrades, which is the path an installation that skipped a release actually takes.
+`MIGRATION_1_2` through `MIGRATION_11_12` are registered in the database builder and covered by `app/src/androidTest/.../MigrationTest.kt`. It seeds a version 1 database with account, category, channel, and recent-channel rows and asserts they survive; seeds a version 2 database and asserts that `sortName` is backfilled while recent channels, favorites, and watch progress are untouched; seeds a version 3 database and asserts that a channel inherits its category's language while one under an untagged category stays null; seeds a version 4 database and asserts the Series tables appear empty and writable while live, favorite, and progress rows are untouched, including an episode progress row alongside a movie one; seeds a version 5 database and asserts `series_favorites` accepts a row while nothing existing moves; seeds a version 6 database and asserts each listing table's `sortName` is folded while the displayed `name` is left alone; seeds a version 7 database and asserts the `watchlist` table accepts a row while nothing existing moves; seeds a version 8 database and asserts the new name column starts null while everything the account already held survives; seeds a version 9 database and asserts an existing channel keeps its name, sort key, language and order with all three new columns null, then that a playlist channel with an address and headers can be written beside it; and runs chained 1→4, 1→5, 1→6, 1→7, 1→8, and 1→9 upgrades, which is the path an installation that skipped a release actually takes.
 
-**Verification status:** executed and passing. Re-run on **24 August 2026** after version 10: all **22** instrumented cases ran on the headless API 36 x86_64 emulator (`killua-migration-test`) via `connectedDebugAndroidTest`, with 0 failures, errors, or skips — including `migrate9To10_addsThePlaylistColumnsAndLeavesEveryChannelAlone`. The previous run, on 15 August 2026, covered 15 cases up to version 9. `runMigrationsAndValidate` compares the migrated database against the exported schema, so a mismatched column, type, or index name would have failed the run.
+**Verification status: executed and passing, through version 12.**
 
-That run is also what caught `MIGRATION_6_7`'s first implementation: 397 JVM tests passed while SQLite rejected the statement outright on the device. Anything about a *statement* has to be proven here.
+Re-run on **29 November 2026**, before the signed `v1.0.6` build: all **27** instrumented cases ran
+on the headless API 36 x86_64 emulator (`killua-migration-test`) via `connectedDebugAndroidTest`,
+with 0 failures, errors, or skips — 17 in `MigrationTest`, 7 in `SearchQueryTest`, 3 in
+`PlaybackRequestHeadersTest`. That includes the two that had been written on 17 September 2026 and
+never run, `migrate10To11_addsTheEmptyPlaylistListAndDisturbsNothing` and
+`migrate11To12_namesTheSourceWithoutTouchingAnyChannel`, so versions 11 and 12 are no longer
+schema-only evidence. `runMigrationsAndValidate` compares the migrated database against the
+exported schema, so a mismatched column, type, or index name would have failed the run.
+
+The run before that, on 24 August 2026, covered 22 cases up to version 10; the one on 15 August
+2026 covered 15 up to version 9.
+
+This suite is also what caught `MIGRATION_6_7`'s first implementation: 397 JVM tests passed while SQLite rejected the statement outright on the device. Anything about a *statement* has to be proven here.
 
 Re-run it after every schema change:
 

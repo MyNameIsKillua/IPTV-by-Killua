@@ -20,6 +20,10 @@ import dev.killua.iptv.domain.model.LiveCategory
 import dev.killua.iptv.domain.model.LiveChannel
 import dev.killua.iptv.domain.model.LiveFilter
 import dev.killua.iptv.domain.model.SearchSection
+import dev.killua.iptv.domain.model.XtreamCredentials
+import dev.killua.iptv.domain.playlist.MergedCategories
+import dev.killua.iptv.domain.playlist.PlaylistSource
+import dev.killua.iptv.domain.playlist.PlaylistSources
 import dev.killua.iptv.domain.repository.LiveRepository
 import dev.killua.iptv.domain.repository.LiveSyncResult
 import dev.killua.iptv.domain.repository.SessionRepository
@@ -42,6 +46,14 @@ class DefaultLiveRepository(
      * Where a playlist account's listing comes from. See [LiveListingSource] for why there are two.
      */
     private val playlistSource: LiveListingSource,
+    /**
+     * The playlists a refresh should read, switched-off ones already excluded.
+     *
+     * A function rather than the repository itself, because this class needs one answer at one
+     * moment and not the ability to change the list. Answering with an empty list, or throwing,
+     * means the signed-in playlist alone is read; see [playlistsToRead].
+     */
+    private val enabledPlaylists: suspend () -> List<PlaylistSource>,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) : LiveRepository, AccountDataCleaner {
     private val generation = AtomicLong(nowMillis())
@@ -150,6 +162,21 @@ class DefaultLiveRepository(
             if (credentials.source == LibrarySource.Playlist) playlistSource else remote
         val categories = source.liveCategories(credentials)
 
+        /*
+         * Which playlist these rows came from, recorded on every one of them.
+         *
+         * Derived rather than looked up: a source's identity *is* its address, hashed, so the
+         * credentials this refresh already holds are enough and no second read is needed. Null for
+         * Xtream, where the question does not apply - a provider's listing has one source by
+         * definition.
+         *
+         * Only one playlist is read here so far. The column is written now so that the slice which
+         * reads several is a loop rather than a loop and a schema change at once.
+         */
+        val playlistSourceId = credentials.serverUrl
+            .takeIf { credentials.source == LibrarySource.Playlist }
+            ?.let(PlaylistSources::identityOf)
+
         // The provider category is the most reliable language signal, so resolve it once and let
         // a channel-name tag fill in only where the category says nothing.
         val languageByCategory = categories.associate { category ->
@@ -163,27 +190,54 @@ class DefaultLiveRepository(
          * the only way to know the set is to watch it go past. Collected here rather than by the
          * source, which keeps [LiveListingSource] to the two calls it already had - and for Xtream
          * this stays empty, because its categories arrived up front.
+         *
+         * `MergedCategories` rather than a plain set, because the same fold has to hold for two
+         * playlists as for one: it bounds how many groups a file can name, and it already knows
+         * what to do when two of them use the same name.
          */
-        val discoveredCategories = LinkedHashSet<String>()
+        val discoveredCategories = MergedCategories()
 
-        val result = source.withLiveChannels(credentials) { channels ->
-            accountData.commitTransaction(accountId) {
-                val syncGeneration = generation.updateAndGet { previous ->
-                    maxOf(previous + 1L, nowMillis())
-                }
-                val finishedAt = nowMillis()
+        /*
+         * The playlists this refresh reads, which for Xtream is none - `remote` is its one source.
+         *
+         * The transaction is opened *around* these reads rather than inside one of them, because
+         * they happen one after another: composing their sequences would mean holding an open
+         * response per playlist while the first is drained, and draining a six-figure playlist
+         * takes far longer than the 25-second read timeout those connections carry.
+         *
+         * That extends a trade this class had already made and documented for one download - the
+         * account lock is held for its whole duration - to as many as ten. It is the deliberate
+         * choice: the alternative, a transaction per playlist, would leave a failure halfway
+         * through as a library half old and half new, and "a temporary failure preserves the last
+         * complete cache" is a rule this project states rather than a preference. A refresh now
+         * delays a logout for longer than it used to; a partial library would be worse.
+         */
+        val playlists = if (playlistSourceId == null) {
+            emptyList()
+        } else {
+            playlistsToRead(credentials, playlistSourceId)
+        }
 
-                categories.map { category ->
-                    LiveCategoryEntity(
-                        accountId = accountId,
-                        remoteCategoryId = category.id,
-                        name = category.name,
-                        sortOrder = category.sortOrder,
-                        syncGeneration = syncGeneration,
-                    )
-                }.chunked(UPSERT_BATCH_SIZE).forEach { liveDao.upsertCategories(it) }
+        val result = accountData.commitTransaction(accountId) {
+            val syncGeneration = generation.updateAndGet { previous ->
+                maxOf(previous + 1L, nowMillis())
+            }
+            val finishedAt = nowMillis()
 
-                var channelCount = 0
+            categories.map { category ->
+                LiveCategoryEntity(
+                    accountId = accountId,
+                    remoteCategoryId = category.id,
+                    name = category.name,
+                    sortOrder = category.sortOrder,
+                    syncGeneration = syncGeneration,
+                )
+            }.chunked(UPSERT_BATCH_SIZE).forEach { liveDao.upsertCategories(it) }
+
+            var channelCount = 0
+
+            /** Writes one listing's channels, continuing the running count across playlists. */
+            suspend fun write(channels: Sequence<LiveChannel>, sourceId: String?) {
                 channels.chunked(UPSERT_BATCH_SIZE).forEach { batch ->
                     liveDao.upsertChannels(
                         batch.map { channel ->
@@ -203,52 +257,132 @@ class DefaultLiveRepository(
                                 directSource = channel.directSource,
                                 streamUserAgent = channel.streamHeaders?.userAgent,
                                 streamReferrer = channel.streamHeaders?.referrer,
+                                playlistSourceId = sourceId,
                             )
                         },
                     )
-                    batch.forEach { channel ->
-                        channel.categoryId?.let { discoveredCategories += it }
+                    if (sourceId != null) {
+                        batch.forEach { channel ->
+                            channel.categoryId?.let { discoveredCategories.observe(it, sourceId) }
+                        }
                     }
                     channelCount += batch.size
                     onProgress(channelCount)
                 }
-
-                /*
-                 * A playlist's categories, written after the channels because that is when they are
-                 * known. Same transaction and same generation, so the stale sweep below treats them
-                 * exactly as it treats the Xtream ones.
-                 *
-                 * The group title is both the id and the name: a playlist has no category ids, and
-                 * inventing one would break the moment the file is read again.
-                 */
-                val playlistCategories = if (categories.isEmpty()) {
-                    discoveredCategories.mapIndexed { index, group ->
-                        LiveCategoryEntity(
-                            accountId = accountId,
-                            remoteCategoryId = group,
-                            name = group,
-                            sortOrder = index,
-                            syncGeneration = syncGeneration,
-                        )
-                    }
-                } else {
-                    emptyList()
-                }
-                playlistCategories.chunked(UPSERT_BATCH_SIZE).forEach { liveDao.upsertCategories(it) }
-
-                liveDao.deleteStaleChannels(accountId, syncGeneration)
-                liveDao.deleteStaleCategories(accountId, syncGeneration)
-                accountDao.setLastLiveSync(accountId, finishedAt)
-                LiveSyncResult(
-                    maxOf(categories.size, playlistCategories.size),
-                    channelCount,
-                    finishedAt,
-                )
             }
+
+            if (playlists.isEmpty()) {
+                source.withLiveChannels(credentials) { channels -> write(channels, null) }
+            } else {
+                // One at a time, each opened and closed before the next. A channel carried by two
+                // playlists writes the same key twice and one row survives - the later one - which
+                // is the merge rule `MergedCategories` documents and declines to duplicate.
+                playlists.forEach { playlist ->
+                    playlistSource.withLiveChannels(playlistCredentials(credentials, playlist)) {
+                        channels ->
+                        write(channels, playlist.id)
+                    }
+                }
+            }
+
+            /*
+             * A playlist's categories, written after the channels because that is when they are
+             * known. Same transaction and same generation, so the stale sweep below treats them
+             * exactly as it treats the Xtream ones.
+             *
+             * The group title is both the id and the name: a playlist has no category ids, and
+             * inventing one would break the moment the file is read again.
+             */
+            val playlistCategories = if (categories.isEmpty()) {
+                discoveredCategories.result().map { category ->
+                    LiveCategoryEntity(
+                        accountId = accountId,
+                        remoteCategoryId = category.id,
+                        name = category.name,
+                        sortOrder = category.sortOrder,
+                        syncGeneration = syncGeneration,
+                        // Null once two playlists carry a group of the same name; see
+                        // `MergedCategories`. With one playlist it is always that playlist.
+                        playlistSourceId = category.playlistSourceId,
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            playlistCategories.chunked(UPSERT_BATCH_SIZE).forEach { liveDao.upsertCategories(it) }
+
+            liveDao.deleteStaleChannels(accountId, syncGeneration)
+            liveDao.deleteStaleCategories(accountId, syncGeneration)
+            accountDao.setLastLiveSync(accountId, finishedAt)
+            LiveSyncResult(
+                maxOf(categories.size, playlistCategories.size),
+                channelCount,
+                finishedAt,
+            )
         }
         sessionRepositoryProvider().refreshCachedAccount()
         return result
     }
+
+    /**
+     * Which playlists a playlist refresh reads.
+     *
+     * Falls back to the one the viewer signed in with whenever the list cannot answer - it threw,
+     * or it is empty. An empty list is far more likely to mean "nothing has been adopted into it
+     * yet" than "every playlist is deliberately switched off", and the two are indistinguishable
+     * from here. Guessing the first way costs one extra playlist in the library; guessing the
+     * second way empties it.
+     *
+     * A signed-in playlist that is **absent from a non-empty list** is not added back, and that is
+     * the one case where the viewer really did say so: they switched it off while leaving others
+     * on. Respecting that is the whole point of a switch.
+     */
+    private suspend fun playlistsToRead(
+        credentials: XtreamCredentials,
+        signedInSourceId: String,
+    ): List<PlaylistSource> {
+        val signedIn = PlaylistSource(
+            id = signedInSourceId,
+            url = credentials.serverUrl,
+            name = "",
+            isEnabled = true,
+            isCleartext = false,
+            addedAtEpochMillis = 0L,
+        )
+        val enabled = runCatching { enabledPlaylists() }.getOrNull().orEmpty()
+        return enabled.ifEmpty { listOf(signedIn) }
+    }
+
+    /**
+     * One playlist as something [PlaylistLiveSource] can open.
+     *
+     * It reads the address and nothing else - a playlist has no user name and no password, and
+     * reading the file is the whole of the authorisation - so the account travels unchanged and
+     * only the address differs.
+     */
+    private fun playlistCredentials(
+        credentials: XtreamCredentials,
+        playlist: PlaylistSource,
+    ): XtreamCredentials = XtreamCredentials(
+        accountId = credentials.accountId,
+        serverUrl = playlist.url,
+        username = "",
+        password = "",
+        source = LibrarySource.Playlist,
+    )
+
+    /**
+     * Through the coordinator like every other account-scoped write, so a removal cannot land
+     * after a logout has already cleared the account and put rows back into it.
+     *
+     * Both deletes in one transaction: a library holding a category whose channels are gone would
+     * show an empty group, which looks like a failed refresh rather than a removed playlist.
+     */
+    override suspend fun dropPlaylist(accountId: String, playlistSourceId: String) =
+        accountData.commitTransaction(accountId) {
+            liveDao.deleteChannelsOfPlaylist(accountId, playlistSourceId)
+            liveDao.deleteCategoriesOfPlaylist(accountId, playlistSourceId)
+        }
 
     override suspend fun markRecent(accountId: String, streamId: String) =
         accountData.commit(accountId) {

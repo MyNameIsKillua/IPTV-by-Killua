@@ -732,6 +732,8 @@ class PlayerViewModelTest {
             providerOrder = 1,
         )
 
+        override suspend fun dropPlaylist(accountId: String, playlistSourceId: String) = Unit
+
         override suspend fun markRecent(accountId: String, streamId: String) {
             recent += streamId
         }

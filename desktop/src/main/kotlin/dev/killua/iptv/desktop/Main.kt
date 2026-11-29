@@ -75,6 +75,7 @@ import dev.killua.iptv.domain.model.RemoteAccount
 import dev.killua.iptv.domain.model.XtreamCredentials
 import dev.killua.iptv.domain.update.UpdateStatus
 import dev.killua.iptv.domain.userdata.UserDataExportCodec
+import dev.killua.iptv.ui.BrandPalette
 import kotlinx.coroutines.launch
 
 /**
@@ -368,6 +369,25 @@ fun main() = application {
         // giving it nothing to do is then a compile error rather than a disappointment.
         onPreviewKeyEvent = { event -> handleKey(event) },
     ) {
+        // The caption is Windows' to draw, and Windows draws it white unless asked not to: a bright
+        // strip over a film playing in a window is the first thing anyone watching one notices.
+        DisposableEffect(Unit) {
+            WindowsChrome.darkenTitleBar(window, BrandPalette.NIGHT)
+            onDispose { }
+        }
+        // Leaving fullscreen comes back to this window. When the fullscreen window goes, Windows
+        // hands the focus to whatever was active before it — and now that other windows can go in
+        // front of fullscreen, that is often a browser someone glanced at mid-film, which would
+        // then cover the picture they just asked to see in a window. Only a change from true to
+        // false counts, so a launch is not mistaken for leaving anything.
+        val fullscreenBefore = remember { booleanArrayOf(false) }
+        LaunchedEffect(fullscreen) {
+            if (fullscreenBefore[0] && !fullscreen) {
+                window.toFront()
+                window.requestFocus()
+            }
+            fullscreenBefore[0] = fullscreen
+        }
         KilluaDesktopTheme {
             Box(Modifier.fillMaxSize()) {
                 val active = session

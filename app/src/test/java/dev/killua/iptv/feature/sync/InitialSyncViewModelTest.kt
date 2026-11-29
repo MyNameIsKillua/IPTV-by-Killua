@@ -229,6 +229,8 @@ class InitialSyncViewModelTest {
 
         override suspend fun getChannel(accountId: String, streamId: String): LiveChannel? = null
 
+        override suspend fun dropPlaylist(accountId: String, playlistSourceId: String) = Unit
+
         override suspend fun markRecent(accountId: String, streamId: String) = Unit
     }
 

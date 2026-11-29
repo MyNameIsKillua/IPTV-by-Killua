@@ -81,6 +81,8 @@ import dev.killua.iptv.feature.series.SeriesDetailsRoute
 import dev.killua.iptv.feature.series.SeriesDetailsViewModel
 import dev.killua.iptv.feature.series.SeriesRoute
 import dev.killua.iptv.feature.series.SeriesViewModel
+import dev.killua.iptv.feature.playlists.PlaylistSourcesRoute
+import dev.killua.iptv.feature.playlists.PlaylistSourcesViewModel
 import dev.killua.iptv.feature.settings.SettingsRoute
 import dev.killua.iptv.feature.settings.SettingsViewModel
 import dev.killua.iptv.feature.sync.InitialSyncRoute
@@ -269,6 +271,12 @@ private enum class MainDestination(
 
 private const val SETTINGS_ROUTE = "settings"
 private const val GUIDE_ROUTE = "guide"
+
+/**
+ * Its own screen rather than another section of Settings, which is already 960 lines and a single
+ * scroll. This one has a list, four actions and four dialogs of its own.
+ */
+private const val PLAYLISTS_ROUTE = "playlists"
 private const val PLAYER_ROUTE = "player"
 
 /**
@@ -550,7 +558,26 @@ private fun MainRoot(
                         )
                     },
                 )
-                SettingsRoute(settingsVm)
+                SettingsRoute(
+                    viewModel = settingsVm,
+                    onOpenPlaylists = {
+                        navController.navigate(PLAYLISTS_ROUTE) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(PLAYLISTS_ROUTE) {
+                // Not keyed to the account: the list of playlists outlives any one of them, which
+                // is the whole reason it is not part of the session.
+                val playlistsVm: PlaylistSourcesViewModel = viewModel(
+                    key = "playlists",
+                    factory = SimpleViewModelFactory {
+                        PlaylistSourcesViewModel(container.playlistSourceRepository)
+                    },
+                )
+                PlaylistSourcesRoute(
+                    viewModel = playlistsVm,
+                    onBack = { navController.popBackStack() },
+                )
             }
             composable(
                 route = PLAYER_ROUTE_PATTERN,

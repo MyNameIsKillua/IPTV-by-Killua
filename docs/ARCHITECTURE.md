@@ -184,6 +184,47 @@ authenticated account
 
 Cached rows are not cleared before network success. A failed refresh therefore leaves the last complete library intact. Logout/account replacement cannot race a late refresh commit: both pass through `AccountDataCoordinator`, and the commit is rejected unless the account still owns the vault record.
 
+A **playlist** account takes the same path with one difference: it can have several sources, and they are read one after another inside the one transaction.
+
+```text
+playlist account
+  -> PlaylistSourceRepository: which playlists are switched on
+  -> AccountDataCoordinator: acquire lock, recheck vault ownership
+  -> one Room transaction
+       -> for each playlist, in turn:
+            open it, stream its entries in, close it
+            record its id on every row; fold its groups by name
+       -> write the merged categories
+       -> delete rows from older sync generations
+       -> update last-sync timestamp
+```
+
+**The reads are sequential and inside the transaction, and both halves of that are deliberate.**
+
+Sequential, because composing the sources' sequences would hold an open response per playlist while
+the first is drained, and draining a six-figure playlist takes far longer than the 25-second read
+timeout `apiHttpClient` carries. The later connections would die waiting.
+
+Inside, because the alternative is a transaction per playlist, and a failure halfway through would
+then leave a library half old and half new. "A temporary failure preserves the last complete cache"
+is a rule this project states rather than a preference, so the transaction spans every read.
+
+The cost is stated rather than hidden: `AccountDataCoordinator` asks that network downloads happen
+*before* a commit so a long refresh never blocks logout, and the live refresh has always been the
+documented exception to that. With several playlists the exception is larger — a refresh delays a
+logout for as long as all of them take. A partial library was judged worse.
+
+Two fallbacks, both chosen so that being wrong costs one playlist too many rather than an empty
+library: an empty list of playlists reads the one the viewer signed in with (nothing adopted yet and
+everything switched off are indistinguishable from inside the refresh), while a signed-in playlist
+*absent from a non-empty list* is not added back — that is the one case where the viewer really did
+say so.
+
+Removing or switching off a playlist does not wait for the next refresh. `LiveRepository.dropPlaylist`
+deletes that source's rows immediately, through the same coordinator, because "the next refresh" can
+be a day away and until then the channels of a playlist someone just removed are still listed and
+still play.
+
 ### Live playback
 
 ```text

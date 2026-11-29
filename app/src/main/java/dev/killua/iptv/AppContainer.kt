@@ -17,6 +17,8 @@ import dev.killua.iptv.core.database.MIGRATION_6_7
 import dev.killua.iptv.core.database.MIGRATION_7_8
 import dev.killua.iptv.core.database.MIGRATION_8_9
 import dev.killua.iptv.core.database.MIGRATION_9_10
+import dev.killua.iptv.core.database.MIGRATION_10_11
+import dev.killua.iptv.core.database.MIGRATION_11_12
 import dev.killua.iptv.core.database.RoomTransactionRunner
 import dev.killua.iptv.core.network.AndroidNetworkStatus
 import dev.killua.iptv.core.network.NetworkFailureMapper
@@ -36,7 +38,9 @@ import dev.killua.iptv.data.repository.AccountDataCoordinator
 import dev.killua.iptv.data.repository.DefaultLiveRepository
 import dev.killua.iptv.data.repository.DefaultMovieRepository
 import dev.killua.iptv.data.repository.DefaultSeriesRepository
+import dev.killua.iptv.data.repository.DefaultPlaylistSourceRepository
 import dev.killua.iptv.data.repository.DefaultSessionRepository
+import dev.killua.iptv.data.repository.PlaylistAdoption
 import dev.killua.iptv.data.repository.DefaultWatchlistRepository
 import dev.killua.iptv.data.repository.UserDataExporter
 import dev.killua.iptv.data.repository.UserDataImporter
@@ -45,10 +49,12 @@ import dev.killua.iptv.domain.diagnostics.Diagnostics
 import dev.killua.iptv.domain.diagnostics.DiagnosticsClient
 import dev.killua.iptv.domain.diagnostics.LibrarySize
 import dev.killua.iptv.domain.model.Account
+import dev.killua.iptv.domain.model.SessionState
 import dev.killua.iptv.domain.model.TrackLanguagePreferences
 import dev.killua.iptv.domain.repository.LiveRepository
 import dev.killua.iptv.domain.repository.MovieRepository
 import dev.killua.iptv.domain.repository.SeriesRepository
+import dev.killua.iptv.domain.repository.PlaylistSourceRepository
 import dev.killua.iptv.domain.repository.SessionRepository
 import dev.killua.iptv.domain.repository.WatchlistRepository
 import dev.killua.iptv.domain.update.UpdateStatus
@@ -96,6 +102,8 @@ class AppContainer(context: Context) {
             MIGRATION_7_8,
             MIGRATION_8_9,
             MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
         )
         .build()
 
@@ -224,6 +232,13 @@ class AppContainer(context: Context) {
 
     lateinit var sessionRepository: SessionRepository
         private set
+
+    /**
+     * The playlists the viewer keeps, which is not the same question as which one is open.
+     * Deliberately not cleared with an account - see `PlaylistSourceRepository`.
+     */
+    lateinit var playlistSourceRepository: PlaylistSourceRepository
+        private set
     lateinit var liveRepository: LiveRepository
         private set
     lateinit var movieRepository: MovieRepository
@@ -309,6 +324,24 @@ class AppContainer(context: Context) {
             applicationScope = applicationScope,
             playlistProbe = playlist,
         )
+        playlistSourceRepository = DefaultPlaylistSourceRepository(
+            dao = database.playlistSourceDao(),
+            probe = playlist,
+            // Where the list of playlists and the library meet, and the only place they do. The
+            // list is not scoped to an account and the library is, so the account is looked up
+            // here rather than carried around by either of them.
+            onPlaylistDropped = { sourceId ->
+                val active = sessionRepository.state.value as? SessionState.Authenticated
+                active?.let { liveRepository.dropPlaylist(it.account.id, sourceId) }
+            },
+        )
+        // So someone already signed in to a playlist finds it on the playlists screen rather than
+        // an empty list. Adds only; see `PlaylistAdoption`.
+        PlaylistAdoption(
+            scope = applicationScope,
+            session = sessionRepository.state,
+            sources = playlistSourceRepository,
+        )
         val live = DefaultLiveRepository(
             liveDao = database.liveDao(),
             accountDao = accountDao,
@@ -316,6 +349,7 @@ class AppContainer(context: Context) {
             sessionRepositoryProvider = { sessionRepository },
             remote = remoteDataSource,
             playlistSource = playlist,
+            enabledPlaylists = { playlistSourceRepository.current().enabled },
         )
         liveRepository = live
         registeredCleaners += live

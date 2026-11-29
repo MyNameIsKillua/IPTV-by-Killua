@@ -362,6 +362,8 @@ class LiveViewModelTest {
             return LiveSyncResult(0, 0, 0L)
         }
 
+        override suspend fun dropPlaylist(accountId: String, playlistSourceId: String) = Unit
+
         override suspend fun markRecent(accountId: String, streamId: String) = Unit
     }
 

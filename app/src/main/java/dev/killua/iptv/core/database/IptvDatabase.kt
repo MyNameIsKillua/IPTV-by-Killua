@@ -6,6 +6,7 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [
         AccountEntity::class,
+        PlaylistSourceEntity::class,
         LiveCategoryEntity::class,
         LiveChannelEntity::class,
         RecentChannelEntity::class,
@@ -26,6 +27,7 @@ import androidx.room.RoomDatabase
 )
 abstract class IptvDatabase : RoomDatabase() {
     abstract fun accountDao(): AccountDao
+    abstract fun playlistSourceDao(): PlaylistSourceDao
     abstract fun liveDao(): LiveDao
     abstract fun movieDao(): MovieDao
     abstract fun seriesDao(): SeriesDao
@@ -44,6 +46,6 @@ abstract class IptvDatabase : RoomDatabase() {
          * Raising this still requires everything `docs/DATABASE.md` asks for: an exported schema,
          * a non-destructive migration, a migration test, and registration in the builder.
          */
-        const val VERSION = 10
+        const val VERSION = 12
     }
 }

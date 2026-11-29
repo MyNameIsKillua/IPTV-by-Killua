@@ -465,3 +465,60 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
         db.execSQL("ALTER TABLE `live_channels` ADD COLUMN `streamReferrer` TEXT")
     }
 }
+
+/**
+ * Room 11: the list of playlists the viewer keeps.
+ *
+ * One new table and not one existing row touched - no column added to `accounts`, no index moved,
+ * nothing rewritten. On the ~156MB reference database that is the difference between an upgrade
+ * nobody notices and one that visibly stalls a television at launch.
+ *
+ * The table starts empty on purpose, including for someone already signed in to a playlist. That
+ * account keeps working exactly as it did, because nothing reads this table yet; the slice that
+ * does will adopt the signed-in playlist rather than this migration guessing at it. A migration
+ * that invented a row would be writing a value no version has ever validated - and
+ * `PlaylistSources.restore` re-checks every stored address precisely because a written-down
+ * address is not a checked one.
+ */
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `playlist_sources` (
+                `sourceId` TEXT NOT NULL,
+                `url` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `isEnabled` INTEGER NOT NULL,
+                `isCleartext` INTEGER NOT NULL,
+                `addedAtEpochMillis` INTEGER NOT NULL,
+                PRIMARY KEY(`sourceId`)
+            )
+            """.trimIndent(),
+        )
+    }
+}
+
+/**
+ * Room 12: which playlist a row came from.
+ *
+ * Two nullable columns and nothing else - no table rewritten, no index added, no value backfilled.
+ * Null is the honest value for every row that exists: an Xtream listing has one source by
+ * definition, and a library written before playlists could be kept as a list came from the one
+ * playlist that was the session. A plain `ADD COLUMN` gives exactly that.
+ *
+ * No index on either, deliberately. The obvious use - taking one source's rows out again - would
+ * be a scan of six figures of rows, but it happens on an explicit press and at most once. An index
+ * would instead be maintained on every insert of every refresh, which on `live_channels` is where
+ * the time on a television stick actually goes. Replacing a source's rows uses `syncGeneration`,
+ * the mechanism this table already replaces itself with.
+ *
+ * Nothing writes these yet, and the schema moves first for the same reason it did in Room 10: a
+ * column added later is a second migration on a database that is already ~156MB, while adding it
+ * now costs one `ALTER TABLE` each and no rewrite at all.
+ */
+val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `live_categories` ADD COLUMN `playlistSourceId` TEXT")
+        db.execSQL("ALTER TABLE `live_channels` ADD COLUMN `playlistSourceId` TEXT")
+    }
+}

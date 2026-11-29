@@ -16,6 +16,8 @@ import dev.killua.iptv.domain.model.SeriesSummary
 import dev.killua.iptv.domain.model.StreamHeaders
 import dev.killua.iptv.domain.model.WatchProgress
 import dev.killua.iptv.domain.model.XtreamCredentials
+import dev.killua.iptv.domain.playlist.PlaylistSource
+import dev.killua.iptv.domain.playlist.PlaylistSources
 
 fun AccountEntity.toDomain(credentials: XtreamCredentials): Account = Account(
     id = accountId,
@@ -31,6 +33,33 @@ fun AccountEntity.toDomain(credentials: XtreamCredentials): Account = Account(
     lastValidatedAtEpochMillis = lastValidatedAtEpochMillis,
     lastLiveSyncAtEpochMillis = lastLiveSyncAtEpochMillis,
     source = credentials.source,
+)
+
+/**
+ * One row as the domain sees it.
+ *
+ * Deliberately not a re-validation: [PlaylistSources.restore] is where a stored list is checked
+ * against the current address rule, and it takes the whole list because the answers it gives -
+ * which entries survive, which duplicates collapse, where the limit falls - are answers about a
+ * list rather than about a row. A mapper that also validated would give a caller two ways to
+ * arrive at a source, only one of which had been checked.
+ */
+fun PlaylistSourceEntity.toDomain(): PlaylistSource = PlaylistSource(
+    id = sourceId,
+    url = url,
+    name = name,
+    isEnabled = isEnabled,
+    isCleartext = isCleartext,
+    addedAtEpochMillis = addedAtEpochMillis,
+)
+
+fun PlaylistSource.toEntity(): PlaylistSourceEntity = PlaylistSourceEntity(
+    sourceId = id,
+    url = url,
+    name = name,
+    isEnabled = isEnabled,
+    isCleartext = isCleartext,
+    addedAtEpochMillis = addedAtEpochMillis,
 )
 
 fun LiveCategoryEntity.toDomain(): LiveCategory = LiveCategory(

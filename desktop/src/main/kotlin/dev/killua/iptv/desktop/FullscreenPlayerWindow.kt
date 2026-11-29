@@ -72,12 +72,16 @@ internal fun FullscreenPlayerWindow(
         onPreviewKeyEvent = onKeyEvent,
         title = "Killua IPTV",
     ) {
-        // Over the taskbar, which is the difference between fullscreen and a very large window.
-        // Undone on the way out rather than left set, because an always-on-top window that has
-        // stopped being fullscreen is a window nobody can get behind.
+        // Over the taskbar, which is the difference between fullscreen and a very large window —
+        // but **not** always-on-top. That is how this window first got over the taskbar, and it got
+        // over everything else with it: alt-tab to a browser and the browser opened behind the
+        // picture, and notifications never showed. Telling the taskbar this window is full-screen
+        // is what a browser playing a video does, and it steps aside only while this window is the
+        // active one. See [WindowsChrome.markFullscreen].
         DisposableEffect(Unit) {
-            window.isAlwaysOnTop = true
-            onDispose { window.isAlwaysOnTop = false }
+            WindowsChrome.coverMonitor(window)
+            WindowsChrome.markFullscreen(window)
+            onDispose { }
         }
         // Ordinary windows do not necessarily open focused, and one that does not would ignore
         // every key it exists to receive.

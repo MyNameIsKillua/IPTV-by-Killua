@@ -22,6 +22,34 @@ data class AccountEntity(
     val lastLiveSyncAtEpochMillis: Long?,
 )
 
+/**
+ * A playlist the viewer keeps, as opposed to the one they are signed in to.
+ *
+ * Not scoped by `accountId`, and that is the point rather than an oversight: every other table here
+ * describes the contents of one account, while this one is the list of libraries the viewer has.
+ * It has to outlive any of them, because the whole purpose is that removing one does not take the
+ * others with it.
+ *
+ * [sourceId] is `PlaylistSources.identityOf(url)` - the address, hashed - and it doubles as the
+ * `accountId` the channels of this source are cached under once a later slice reads them. That is
+ * what makes removing a playlist and adding it back free rather than destructive.
+ *
+ * [name] is not nullable, unlike [AccountEntity.displayName], and the difference is deliberate:
+ * that column was added to rows that already existed, where null was the only honest value. This
+ * table is new, so there are no rows without a name to describe, and one spelling of "no name"
+ * beats two.
+ */
+@Entity(tableName = "playlist_sources")
+data class PlaylistSourceEntity(
+    @androidx.room.PrimaryKey val sourceId: String,
+    val url: String,
+    val name: String,
+    val isEnabled: Boolean,
+    /** Whether [url] is `http`. Stored so a screen can say so without re-parsing the address. */
+    val isCleartext: Boolean,
+    val addedAtEpochMillis: Long,
+)
+
 @Entity(
     tableName = "live_categories",
     primaryKeys = ["accountId", "remoteCategoryId"],
@@ -35,6 +63,17 @@ data class LiveCategoryEntity(
     val name: String,
     val sortOrder: Int,
     val syncGeneration: Long,
+    /**
+     * Which playlist this came from, or null when the question does not apply.
+     *
+     * Null for every Xtream category - a provider's listing has one source by definition - and for
+     * every row written before playlists could be kept as a list.
+     *
+     * A category is the one thing here that legitimately arrives from two sources at once: two
+     * playlists can each carry a `group-title` of "News". What to do about that is the merge
+     * slice's problem; this column is what lets that slice tell the two apart rather than guess.
+     */
+    val playlistSourceId: String? = null,
 )
 
 /**
@@ -83,6 +122,17 @@ data class LiveChannelEntity(
     /** What a playlist said this channel's server insists on; see `StreamHeaders`. */
     val streamUserAgent: String? = null,
     val streamReferrer: String? = null,
+    /**
+     * Which playlist this channel came from. Null for Xtream, and for the single-playlist era.
+     *
+     * Not indexed, and that is a decision rather than an omission. The obvious use - taking one
+     * source's channels out again - would be a scan of six figures of rows, but it happens on an
+     * explicit press and at most once; an index would instead be maintained on every insert of
+     * every refresh, which on this table is where the time on a television stick actually goes.
+     * Replacing a source's rows uses `syncGeneration`, the same mechanism the whole table already
+     * replaces itself with.
+     */
+    val playlistSourceId: String? = null,
 ) {
     companion object {
         /**

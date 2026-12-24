@@ -3,6 +3,7 @@ package dev.killua.iptv.desktop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.killua.iptv.domain.presence.Watching
 
 /**
  * The wire between the window, which handles keys, and the screen, which knows what they mean.
@@ -43,6 +44,15 @@ class ScreenKeys {
 
     /** What is playing, for the window title. Null while nothing is. */
     var nowPlaying: String? by mutableStateOf(null)
+
+    /**
+     * What is playing, for Discord: the kind of thing and its names, never an address.
+     *
+     * Beside [nowPlaying] rather than parsed out of it, because the window title is one string built
+     * for reading and Discord is told different amounts depending on a setting — a film's title is
+     * not something to recover from "Series — S2 E7 · Title" by splitting on a dash.
+     */
+    var watching: Watching? by mutableStateOf(null)
 
     /**
      * Whether the player is the thing on screen.

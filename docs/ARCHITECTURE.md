@@ -351,6 +351,9 @@ it to. Its layering is shallower than Android's on purpose, and the absences are
 - **Credential storage is opt-in, and it is DPAPI.** `CredentialVault` seals the sign-in with
   `CryptProtectData` against the logged-in Windows account, writes only when the viewer ticks *Stay
   signed in*, and deletes on unticking, on sign-out, and when the provider rejects what was stored.
+  The answer to the HTTP warning is kept in the same sealed record, for exactly that account.
+  `SignInClient` is what the sign-in screen asks a provider through; it exists so that
+  `SignInScreenTest` can run the screen itself without a socket.
   `SecretCipher` is the seam: one real implementation, one that refuses on every platform without
   DPAPI, and a reversing one so the file rules can be tested without calling into Windows.
 - **The library cache is not a database.** `LibraryCache` keeps one JSON file per account so the next
@@ -394,7 +397,17 @@ What it does own, and where the boundaries sit:
   they work wherever the pointer is, but only the screen knows what is playable next, where the
   search box is, and what it holds that the disk does not. Its `flushToDisk` is what the closing
   window waits on — a suspending call rather than a launched one, because the process is exiting and
-  the coroutine dispatchers run on daemon threads.
+  the coroutine dispatchers run on daemon threads. Its `watching` goes the other way, up to the
+  window: what is playing, as a kind and names, for Discord.
+- **Discord Rich Presence is three layers, each testable without Discord.** `RichPresence` in
+  `:shared` decides what may be shown — the viewer's level, names refused if they look like
+  addresses, the clock, what counts as a change. `PresenceSession` decides when to talk to Discord —
+  connect only while something plays, bounded retries, de-duplication and a minimum gap — with no
+  thread or clock of its own. `DiscordConnection` speaks the local pipe's framing. `DiscordPresence`
+  runs the session on its own daemon thread, and the window only ever calls its non-blocking `set`,
+  so a Discord that stops answering cannot reach the window, playback or shutdown. The window's loop
+  owns it rather than the browsing screen, because signing out clears what is shown and does not
+  tear down what shows it. Off by default; see `docs/SECURITY.md`.
 - `Modifier.focusRing` is where the keyboard is. `clickable` makes everything focusable whether
   anyone meant it or not, so tab and the arrows already reach every control; what was missing was
   any sign of it. A poster and a list row had their own treatment, and this is the same idea

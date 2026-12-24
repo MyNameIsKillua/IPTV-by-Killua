@@ -29,6 +29,7 @@ On the **desktop client**, which has no database:
 | Playback traffic | Generated provider URL | Configured provider, via libvlc |
 | Watch progress, favourites, saved list, recent channels | The viewer's own marking and watching | One local file in the shared export format, containing no credentials |
 | Window state, chosen order, last category | The viewer's own use of the client | One local file; the category is stored by provider id and scoped to an account fingerprint |
+| What is playing, as a kind or a name | Playback | **Only** with *Show what I'm watching on Discord* on, which is off by default: the Discord desktop app on the same computer, through its local pipe, and from there to the viewer's Discord friends. Never an address, an account, artwork or a provider category. See [Discord Rich Presence](#discord-rich-presence-windows) |
 
 There is no analytics SDK, advertising SDK, telemetry endpoint, cloud account, remote configuration service, or project-owned API in the current dependency graph of either client.
 
@@ -36,6 +37,8 @@ Two hosts appear in both clients that are not the viewer's provider, and they ar
 
 - the Ko-fi page behind *Settings → Support*, which is a link and nothing more — opened by the system browser, only on a tap. See [The support link](#the-support-link).
 - **GitHub, which the app contacts by itself.** Once a day at launch, to ask whether a newer release exists. It is the only request either client makes without being asked, it is on by default, and it can be switched off. See [The update check](#the-update-check).
+
+The Windows client has one more recipient, of a third kind: **Discord**, and only when the viewer turns it on. It is not a host the client contacts — the client talks to the Discord app on the same computer and Discord does the rest — but what it receives is shown to other people, which makes it the most visible thing this program can send. See [Discord Rich Presence](#discord-rich-presence-windows).
 
 ## Implemented controls
 
@@ -228,6 +231,52 @@ can, and the contract list holds a handful of famous ones rather than all of the
 the shapes that are certainly not a wallet. The addresses are additionally pinned in
 `DonationsTest`, so a mistyped character fails the build rather than a donation.
 
+### Discord Rich Presence (Windows)
+
+Added at the owner's request on 30 November 2026, for the Windows client only. It is the one
+feature whose purpose is that other people see something, so the rules are stricter than anywhere
+else that handles a title.
+
+**Off by default, and only the viewer turns it on** — *Settings → Discord*, with what it does and
+who sees it printed on the card. Nothing turns it on by itself, no default ever will, and an
+unknown value in the preferences file reads as the default level rather than as more.
+
+**How much is shown is a choice in three steps**, decided in `RichPresence` in `:shared` and tested
+there:
+
+| Level | What a friend sees |
+| --- | --- |
+| *Only that I'm watching* | "Watching" or "Paused", nothing else |
+| *Live TV, a film or a series* — **the default** | the kind of thing, and a clock: time elapsed on a channel, time left in a film |
+| *The channel or title as well* | the channel's or film's name, or the series and episode |
+
+**What never leaves, at any level**: the provider, the server, the user name or password, any
+stream or artwork address, a provider category. Three things enforce that rather than intend it:
+
+- **Only names go in.** The browsing screen hands over a `Watching` — a kind and the names a viewer
+  sees on screen — and nothing that could carry an address.
+- **A name that looks like an address is refused, not cleaned.** A scheme, `www.`, `username=`,
+  `password=`, `.m3u` or a provider endpoint anywhere in it, and the level falls back to the kind of
+  thing playing. Provider titles are free text, and one that carries a URL may carry the account.
+- **The image is the project's own.** Discord is sent the key of an asset uploaded to the project's
+  Discord application (`logo`), never a poster or logo address from the provider — those can carry
+  the account, which is the same reason the library cache drops them.
+
+**Where it goes.** To the Discord desktop app on the same computer, over its local named pipe
+(`\\.\pipe\discord-ipc-N`). The client opens no network connection for this; Discord sends it on to
+its own servers and to the viewer's friends, under Discord's terms rather than this project's. The
+application id in the code is public by design: it names the app and unlocks nothing.
+
+**When.** A connection is opened only while something plays and the setting is on, and closed when
+playback stops, which is also how Discord is told to stop showing anything. A Discord that is not
+running is asked again every thirty seconds, never in a loop. Every pipe read and write runs on the
+client's own daemon thread, so a Discord that stops answering cannot hold up the window, playback or
+closing the program.
+
+**Not offered on the phone, deliberately.** Discord's mobile app has no local interface. The only
+ways to set an activity from Android go through the viewer's own Discord login token, which is
+against Discord's terms and would mean storing something equivalent to a password in this app.
+
 ### The desktop client
 
 Its posture is deliberately different from the phone's, and the difference is one decision:
@@ -238,7 +287,9 @@ Its posture is deliberately different from the phone's, and the difference is on
   sign-in against the **logged-in Windows account**, so no other user of the machine can read it and
   neither can the file carried to another machine. It is written only when the viewer ticks *Stay
   signed in*, deleted when they untick it, when they sign out, and when the provider rejects what was
-  stored. On any platform without DPAPI the box is not offered, because writing a password in the
+  stored. A rejection is an answer about the account — a wrong password, expired, disabled, a 401 or
+  403 — and since 24 December 2026 only that: an error page served in its place leaves the stored
+  sign-in alone. On any platform without DPAPI the box is not offered, because writing a password in the
   clear would be worse than asking for it. The residual risk is stated plainly on the settings
   screen: it protects the file, not a session someone is already sitting in front of.
 - **TLS is OkHttp's default trust store, chain validation and hostname verification.** No permissive
@@ -271,6 +322,21 @@ not reach the library until the warning has been shown and *Continue anyway* pre
 leaves the form with nothing kept. Its warning names what travels in the clear — credentials and
 viewing alike — and says the protocol is the provider's choice rather than something the client can
 correct.
+
+**On the desktop the answer is remembered for a kept sign-in**, at the owner's request of
+24 December 2026: with *Stay signed in* ticked, the warning is shown once for an account and not at
+every launch. A question asked every evening is one people learn to answer without reading. What
+keeps it honest:
+
+- The answer is stored inside the sealed sign-in, not in the preferences, so it goes when that goes —
+  on sign-out, on unticking, on a rejection.
+- It covers exactly the address, user name and password it was given for. Change any of them and the
+  warning is back.
+- Without *Stay signed in* nothing is remembered and it is asked every time. A playlist address is
+  never kept, so it is asked every time too.
+- The warning says, before the button is pressed, that this is the one time it will be asked.
+- Nothing is downgraded by it: an `https` address stays `https`, and one answered for over `http`
+  was typed as `http`.
 
 With HTTP, usernames and passwords appear in unencrypted API query parameters and stream URL paths. Anyone able to observe or alter the network path—including public Wi-Fi operators, a malicious VPN, or a compromised router—may capture the credentials and viewing traffic. The app cannot correct that protocol weakness.
 
@@ -405,7 +471,7 @@ For the desktop client, additionally:
 12. Search `%LOCALAPPDATA%\KilluaIPTV` for your own server address, username and password. None of the four files may contain any of them; the account appears only as a hex fingerprint.
 13. Confirm the artwork directory contains only hash-named files, with no readable URL, host or title.
 14. Confirm the console output of a full session is still only the two startup lines — no URL, no account, nothing added by a later slice.
-15. Verify that signing in over HTTP shows the cleartext warning **before** the library appears, and that *Back* leaves nothing behind.
+15. Verify that signing in over HTTP shows the cleartext warning **before** the library appears, and that *Back* leaves nothing behind. With *Stay signed in* ticked it appears once per account; sign out, sign in again, and it must be back.
 
 ## Residual risks and current limitations
 

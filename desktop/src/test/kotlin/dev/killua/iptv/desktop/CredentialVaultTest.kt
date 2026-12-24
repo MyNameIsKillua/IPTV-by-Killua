@@ -70,6 +70,28 @@ class CredentialVaultTest {
     }
 
     @Test
+    fun `an answer about HTTP covers exactly the account it was given for`() {
+        val kept = details.copy(server = "http://provider.example", cleartextAccepted = true)
+
+        assertThat(kept.hasAcceptedCleartextFor(kept.copy(cleartextAccepted = false))).isTrue()
+        assertThat(kept.hasAcceptedCleartextFor(kept.copy(server = "http://other.example"))).isFalse()
+        assertThat(kept.hasAcceptedCleartextFor(kept.copy(username = "someone else"))).isFalse()
+        assertThat(kept.hasAcceptedCleartextFor(kept.copy(password = "another"))).isFalse()
+        assertThat(kept.copy(cleartextAccepted = false).hasAcceptedCleartextFor(kept)).isFalse()
+    }
+
+    @Test
+    fun `a file from before that question existed still opens and has not answered it`() {
+        val before = """{"server":"http://provider.example","username":"viewer","password":"x"}"""
+        File(folder.root, "credentials.bin").writeBytes(before.toByteArray().reversedArray())
+
+        val loaded = CredentialVault(folder.root, ReversingCipher).load()
+
+        assertThat(loaded?.username).isEqualTo("viewer")
+        assertThat(loaded?.cleartextAccepted).isFalse()
+    }
+
+    @Test
     fun `forgetting removes the file rather than emptying it`() {
         val vault = CredentialVault(folder.root, ReversingCipher)
         vault.save(details)

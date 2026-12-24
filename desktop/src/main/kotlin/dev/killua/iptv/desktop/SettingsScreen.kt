@@ -43,6 +43,7 @@ import dev.killua.iptv.domain.account.ExpiryWarning
 import dev.killua.iptv.domain.account.expiryWarningFor
 import dev.killua.iptv.domain.model.TrackLanguagePreferences
 import dev.killua.iptv.domain.model.languageDisplayName
+import dev.killua.iptv.domain.presence.PresenceDetail
 import dev.killua.iptv.domain.support.CryptoAddress
 import dev.killua.iptv.domain.support.Donations
 import dev.killua.iptv.domain.userdata.UserDataExport
@@ -107,6 +108,7 @@ fun SettingsScreen(
     onSyncConnect: (SyncLogin, (String?) -> Unit) -> Unit,
     onSyncNow: () -> Unit,
     onSyncOff: () -> Unit,
+    discordStatus: DiscordStatus,
     onSignOut: () -> Unit,
 ) {
     Column(
@@ -422,6 +424,14 @@ fun SettingsScreen(
                     "the player picked on its own.",
             )
         }
+
+        Spacer(Modifier.height(18.dp))
+
+        DiscordCard(
+            preferences = preferences,
+            onPreferencesChange = onPreferencesChange,
+            status = discordStatus,
+        )
 
         Spacer(Modifier.height(18.dp))
 
@@ -802,6 +812,96 @@ private fun ActionButton(label: String, onClick: () -> Unit) {
 }
 
 private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy")
+
+/**
+ * Whether Discord shows what is playing, and how much of it.
+ *
+ * The explanation is on the card rather than in a document, for the same reason the update check's
+ * is: this is the one setting whose whole effect is other people seeing something, and that belongs
+ * where the decision is made. The levels are worded as what a friend would read.
+ */
+@Composable
+private fun DiscordCard(
+    preferences: DesktopPreferences,
+    onPreferencesChange: (DesktopPreferences) -> Unit,
+    status: DiscordStatus,
+) {
+    SettingsCard("Discord") {
+        if (!DiscordPresence.isSupported) {
+            Hint("Showing what you watch on Discord is only available on Windows.")
+            return@SettingsCard
+        }
+        val enabled = preferences.discordPresenceEnabled
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .focusRing(RoundedCornerShape(10.dp))
+                .clickable { onPreferencesChange(preferences.copy(discordPresenceEnabled = !enabled)) }
+                .padding(vertical = 2.dp),
+        ) {
+            Checkbox(
+                checked = enabled,
+                onCheckedChange = { onPreferencesChange(preferences.copy(discordPresenceEnabled = it)) },
+                colors = CheckboxDefaults.colors(
+                    checkedColor = VioletBright,
+                    uncheckedColor = InkMuted,
+                    checkmarkColor = Night,
+                ),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "Show what I'm watching on Discord",
+                color = Ink,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+
+        if (enabled) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Show",
+                    color = InkMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.width(140.dp),
+                )
+                SortMenu(
+                    options = PresenceDetail.entries.map { it.name to presenceDetailLabel(it) },
+                    selected = preferences.presenceDetail.name,
+                    onSelect = { chosen ->
+                        onPreferencesChange(preferences.copy(discordPresenceDetail = chosen))
+                    },
+                )
+            }
+            InfoRow("Status", discordStatusLine(status))
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Hint(
+            "Discord shows this to your friends and on every server you share, for as long as " +
+                "something plays. Only the Discord app on this computer is told; this client sends " +
+                "nothing over the network for it. Never sent, whatever you choose: your provider, " +
+                "server, user name, password, or any address or artwork from your provider.",
+        )
+    }
+}
+
+private fun presenceDetailLabel(detail: PresenceDetail): String = when (detail) {
+    PresenceDetail.Minimal -> "Only that I'm watching"
+    PresenceDetail.Kind -> "Live TV, a film or a series"
+    PresenceDetail.Title -> "The channel or title as well"
+}
+
+private fun discordStatusLine(status: DiscordStatus): String = when (status) {
+    DiscordStatus.Off -> "Off"
+    DiscordStatus.Idle -> "Shown while something plays"
+    DiscordStatus.Showing -> "Showing on Discord"
+    DiscordStatus.NotRunning -> "Discord is not running — it is picked up when it starts"
+    DiscordStatus.Refused -> "Discord did not accept it"
+}
 
 /**
  * Connecting this client to the owner's own sync server, and what the last sync did.

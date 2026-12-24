@@ -1722,3 +1722,49 @@ deleting somebody's content is a worse bug than the one being fixed, and much ha
 **Windows is where this matters.** Notepad wrote marks for decades, plenty of editors still do, and
 whoever loses their settings this way has done nothing wrong. Silently discarding everything over
 three bytes nobody can see is the app's fault, not theirs.
+
+## Staying signed in, for real — 24 December 2026
+
+The owner reported that *Stay signed in* on Windows remembered the details and signed nobody in:
+every launch still wanted *Sign in* pressed and then *Continue anyway* for an HTTP account. And on
+the same screen, that nothing could be scrolled once the resolution made the window short.
+
+### Two faults, one on top of the other
+
+**The automatic sign-in never ran.** The form worked out whether it was complete as a value, once per
+composition, and the effect that signs in at launch had captured the one from the first frame — of an
+empty form. It read the vault, filled the fields in, called `submit()`, and `submit()` looked at that
+stale `false` and returned. The form then sat there, correctly filled in, looking exactly like a
+client that remembers details and waits to be told to use them. It is a function now, so it reads the
+fields as they are.
+
+**The HTTP warning had no memory.** It was asked on every sign-in by design, which was only bearable
+while every sign-in was typed. The answer is now kept inside the sealed sign-in, for exactly that
+account; the rules are in `docs/SECURITY.md` under *Cleartext HTTP*. An account kept by an earlier
+version is asked once more, because there is no answer on file for it.
+
+Three smaller things came out of the same reading:
+
+- The sealed sign-in was written *before* the warning was answered, so *Back* did not in fact keep
+  nothing. It is written after.
+- An answer that was not an account at all — an error page with a 200 — deleted the kept sign-in, the
+  same as a wrong password. With the automatic sign-in working, that would have happened to someone
+  on any bad evening. Only an answer about the account does it now.
+- The automatic sign-in waits for the stored preferences, or the account would have lost the name the
+  viewer gave it.
+
+### The form scrolls
+
+Centred while it fits, scrollable when it does not, with a visible bar. It was a fixed 460 points
+wide and centred, so a short window cut off both ends, the button among them. The HTTP warning and
+the error message scroll themselves into view, because both appear below the button that caused them
+and a button whose answer is off screen reads as one that did nothing.
+
+### Why no test had seen it
+
+The vault, the parser and the client were each tested and each correct. The fault was in *when* a
+value was read, which only exists while the screen is running, and nothing ran the screen.
+`SignInScreenTest` does, off screen, through Compose's own test rule (`uiTestJUnit4`, a test-only
+dependency of `:desktop`). Put back, the old fault turns two of its tests red.
+
+**Pending.** The owner's own provider: steps 54-56 in `docs/CLAUDE_HANDOFF.md`.

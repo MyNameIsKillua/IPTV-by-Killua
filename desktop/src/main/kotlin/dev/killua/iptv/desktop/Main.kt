@@ -1,5 +1,8 @@
 package dev.killua.iptv.desktop
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalScrollbarStyle
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,12 +10,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -38,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,7 +79,13 @@ import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.collectAsState
+import dev.killua.iptv.domain.presence.PresenceClock
+import dev.killua.iptv.domain.presence.RichPresence
+import dev.killua.iptv.domain.presence.Watching
 import org.jetbrains.skia.Image as SkiaImage
 import dev.killua.iptv.domain.model.Account
 import dev.killua.iptv.domain.model.AccountStatus
@@ -210,6 +228,51 @@ fun main() = application {
     }
 
     DisposableEffect(Unit) { onDispose { player.release() } }
+
+    /**
+     * Discord, told what is playing when the viewer has asked for that and not otherwise.
+     *
+     * Run here rather than by the browsing screen because it outlives a sign-out — signing out
+     * clears what is shown, it does not tear down the thread that shows it. The loop only decides
+     * what *should* be shown; [DiscordPresence] decides when that is worth a message to Discord,
+     * which is what keeps a film's ticking clock from becoming a stream of updates.
+     */
+    val presence = remember { DiscordPresence.forThisComputer() }
+    val discordStatus by presence.status.collectAsState()
+    LaunchedEffect(preferencesLoaded, preferences.discordPresenceEnabled, preferences.presenceDetail) {
+        if (!preferencesLoaded || !preferences.discordPresenceEnabled || !DiscordPresence.isSupported) {
+            presence.set(PresenceTarget.Off)
+            return@LaunchedEffect
+        }
+        val detail = preferences.presenceDetail
+        var current: Watching? = null
+        var since = 0L
+        while (true) {
+            val seen = keys.watching
+            // A title the player could not start - VLC missing, a refused stream - is not playing.
+            val watching = seen?.takeIf { player.hasMedia }
+            val now = System.currentTimeMillis()
+            if (watching != current) {
+                current = watching
+                since = now
+            }
+            val status = player.snapshot()
+            val activity = RichPresence.activityFor(
+                watching = watching,
+                detail = detail,
+                clock = PresenceClock(
+                    playing = !status.isPaused,
+                    positionMs = status.timeMs,
+                    lengthMs = status.lengthMs,
+                ),
+                nowMillis = now,
+                sinceMillis = since,
+            )
+            presence.set(activity?.let { PresenceTarget.Show(it) } ?: PresenceTarget.Nothing)
+            // Promptly when the title changes, otherwise on a slow tick for pause and seeking.
+            withTimeoutOrNull(PRESENCE_TICK_MS) { snapshotFlow { keys.watching }.first { it != seen } }
+        }
+    }
 
     /**
      * What a key press does, for **both** windows.
@@ -395,6 +458,7 @@ fun main() = application {
                     SignInScreen(
                         client = client,
                         preferences = preferences,
+                        preferencesLoaded = preferencesLoaded,
                         onPreferencesChange = { preferences = it },
                     ) { session = it }
                 } else if (syncPanelVisible) {
@@ -472,6 +536,7 @@ fun main() = application {
                                 }
                             }
                         },
+                        discordStatus = discordStatus,
                     )
                 }
                 // Above the browsing screen, and above the picture when the picture is in this
@@ -571,11 +636,23 @@ private enum class SignInMode(val label: String) {
     Playlist("Playlist file"),
 }
 
+/**
+ * A session that got in over plain HTTP and is waiting for the viewer to say that is all right.
+ *
+ * [signIn] is what was used to get in, so that the answer can be kept with it; null for a playlist,
+ * which is never kept.
+ */
+private class PendingCleartext(val session: DesktopSession, val signIn: StoredSignIn?)
+
+/** Internal rather than private so that its tests can run it: see `SignInScreenTest`. */
 @Composable
-private fun SignInScreen(
-    client: XtreamDesktopClient,
+internal fun SignInScreen(
+    client: SignInClient,
     preferences: DesktopPreferences,
+    /** False until [preferences] is what the viewer stored rather than the defaults. */
+    preferencesLoaded: Boolean,
     onPreferencesChange: (DesktopPreferences) -> Unit,
+    vault: CredentialVault = remember { CredentialVault() },
     onSignedIn: (DesktopSession) -> Unit,
 ) {
     var mode by remember { mutableStateOf(SignInMode.Details) }
@@ -591,13 +668,27 @@ private fun SignInScreen(
     // A session that signed in successfully over plain HTTP, held back until the viewer has seen
     // what that means. Previously the warning was set and the screen left in the same breath, so the
     // one message on this screen that is actually about their credentials was never once read.
-    var cleartext by remember { mutableStateOf<DesktopSession?>(null) }
+    var cleartext by remember { mutableStateOf<PendingCleartext?>(null) }
     val scope = rememberCoroutineScope()
 
-    val complete = when (mode) {
-        SignInMode.Details -> server.isNotBlank() && username.isNotBlank() && password.isNotBlank()
-        SignInMode.Link -> link.isNotBlank()
+    /** What the form holds at the moment of asking. Empty for a playlist, which is never kept. */
+    fun typed(): StoredSignIn = when (mode) {
+        SignInMode.Details -> StoredSignIn(server = server, username = username, password = password)
+        SignInMode.Link -> StoredSignIn(link = link)
+        SignInMode.Playlist -> StoredSignIn()
+    }
+
+    /**
+     * Whether there is enough in the form to try.
+     *
+     * A function and not a value, and that is the whole of a bug: as a value it was worked out once
+     * per composition, and the launch effect below held on to the one from the very first frame —
+     * an empty form. It filled the fields in from the vault, called [submit], and submit looked at
+     * that stale `false` and returned. *Stay signed in* never signed anybody in.
+     */
+    fun isComplete(): Boolean = when (mode) {
         SignInMode.Playlist -> playlist.isNotBlank()
+        else -> typed().isUsable
     }
     val firstField = remember { FocusRequester() }
     // Off by default and never remembered: a revealed password is a decision for one moment, not a
@@ -612,18 +703,32 @@ private fun SignInScreen(
      * see [CredentialVault]. It starts ticked when a stored account is already there, because the
      * box is then describing what is true rather than proposing something.
      */
-    val vault = remember { CredentialVault() }
     var staySignedIn by remember { mutableStateOf(vault.hasStored) }
+    /** What is on file, once it has been read. Says whether the HTTP warning was already answered. */
+    var kept by remember { mutableStateOf<StoredSignIn?>(null) }
     /** True while the form is signing in with something it read rather than something typed. */
     var resuming by remember { mutableStateOf(vault.hasStored) }
 
     // The caret starts in the first field. Three fields and a window that opens with the caret
-    // nowhere is a form that has to be aimed at before it can be typed into, every launch, for a
-    // client that signs in every launch by design.
+    // nowhere is a form that has to be aimed at before it can be typed into.
     // Keyed on the mode as well as on the launch: switching to the other way in leaves the caret
     // in a field that is no longer on screen, and a form you have to aim at is the thing this was
     // added to avoid. Only one of the two first fields is ever composed, so they share a requester.
     LaunchedEffect(mode) { runCatching { firstField.requestFocus() } }
+
+    fun forgetKept() {
+        vault.forget()
+        kept = null
+    }
+
+    /** Keeps [signIn] if the box is ticked, and makes sure nothing is kept if it is not. */
+    fun keepIfAsked(signIn: StoredSignIn) {
+        if (staySignedIn) {
+            if (vault.save(signIn)) kept = signIn
+        } else {
+            forgetKept()
+        }
+    }
 
     /**
      * Finishes a successful sign-in, deciding what this account is called.
@@ -632,8 +737,11 @@ private fun SignInScreen(
      * "keep whatever I called it last time", which is what makes the field worth having at all —
      * nobody should retype their own name for a provider every launch. With neither, the label falls
      * back to the username, exactly as it did before.
+     *
+     * [signIn] is what was submitted rather than what the form says now: the fields stay editable
+     * while the provider is thinking, and only what actually got in is worth keeping.
      */
-    fun finish(result: SignInResult.Ok) {
+    fun finish(result: SignInResult.Ok, signIn: StoredSignIn) {
         val fingerprint = DesktopUserData.fingerprintOf(
             result.credentials.serverUrl,
             result.credentials.username,
@@ -651,24 +759,19 @@ private fun SignInScreen(
                 displayName = chosen ?: preferences.playlistNames[fingerprint],
             ),
         )
-        // Only ever after the provider has said yes, and only what was actually used to get in.
-        if (staySignedIn) {
-            vault.save(
-                when (mode) {
-                    SignInMode.Details -> StoredSignIn(
-                        server = server,
-                        username = username,
-                        password = password,
-                    )
-                    SignInMode.Link -> StoredSignIn(link = link)
-                    // Unreachable: the box is not offered for a playlist. See the form below.
-                    SignInMode.Playlist -> StoredSignIn()
-                },
-            )
-        } else {
-            vault.forget()
+        // The warning is about these details going to this address in the clear. Someone who stays
+        // signed in has answered that once, and asking again every launch teaches them to press the
+        // button without reading it. Anything other than exactly what was kept is asked about.
+        val accepted = staySignedIn && kept?.hasAcceptedCleartextFor(signIn) == true
+        if (result.isCleartext && !accepted) {
+            // Nothing new is written until the warning is answered, so *Back* keeps nothing.
+            if (!staySignedIn) forgetKept()
+            cleartext = PendingCleartext(session, signIn)
+            return
         }
-        if (result.isCleartext) cleartext = session else onSignedIn(session)
+        // Only ever after the provider has said yes, and only what was actually used to get in.
+        keepIfAsked(signIn.copy(cleartextAccepted = result.isCleartext))
+        onSignedIn(session)
     }
 
     /**
@@ -728,15 +831,21 @@ private fun SignInScreen(
                 )
                 // A playlist over plain HTTP still puts the whole evening's viewing in the clear,
                 // even with no password in it, so it meets the same warning an HTTP account does.
-                if (outcome.url.startsWith("http://")) cleartext = session else onSignedIn(session)
+                if (outcome.url.startsWith("http://")) {
+                    cleartext = PendingCleartext(session, signIn = null)
+                } else {
+                    onSignedIn(session)
+                }
             }
         }
     }
 
     fun submit() {
-        if (busy || !complete) return
+        if (busy || !isComplete()) return
         busy = true
         error = null
+        cleartext = null
+        val signIn = typed()
         scope.launch {
             if (mode == SignInMode.Playlist) {
                 submitPlaylist()
@@ -744,12 +853,12 @@ private fun SignInScreen(
                 return@launch
             }
             val outcome = when (mode) {
-                SignInMode.Details -> client.signIn(server, username, password)
-                SignInMode.Link -> client.signInWithLink(link)
+                SignInMode.Details -> client.signIn(signIn.server, signIn.username, signIn.password)
+                SignInMode.Link -> client.signInWithLink(signIn.link)
                 SignInMode.Playlist -> throw IllegalStateException("handled above")
             }
             when (val result = outcome) {
-                is SignInResult.Ok -> finish(result)
+                is SignInResult.Ok -> finish(result, signIn)
                 // The caret goes to the field the answer implicates. A refusal is about the
                 // credentials and an unreachable host is about the address, and in both cases the
                 // viewer's next keystroke belongs somewhere specific rather than wherever the
@@ -769,19 +878,23 @@ private fun SignInScreen(
                     error = "The server could not be reached."
                     runCatching { firstField.requestFocus() }
                 }
-                SignInResult.Rejected -> {
+                is SignInResult.Rejected -> {
                     // The provider has said these are wrong, so a stored copy of them is wrong too
                     // and retrying it every launch would be a client that fails silently for ever.
                     // An unreachable server is left alone: that is the network, not the account.
-                    vault.forget()
-                    staySignedIn = false
+                    // So is an answer that was not about the account at all — one error page on a
+                    // bad evening must not cost someone the sign-in they asked to keep.
+                    if (result.saidNo) {
+                        forgetKept()
+                        staySignedIn = false
+                    }
                     error = "The provider did not accept those details."
                     // The text is left alone: the mistake may have been the username, and clearing
                     // a password nobody has said is wrong makes the retry longer than the mistake.
                     runCatching { passwordField.requestFocus() }
                 }
                 is SignInResult.Refused -> {
-                    vault.forget()
+                    forgetKept()
                     staySignedIn = false
                     // The same wording browsing uses, because it is the same answer: the account
                     // rather than the request, and no guess about which of its reasons.
@@ -800,12 +913,17 @@ private fun SignInScreen(
      * Declared after [submit] because a local function has to exist before it is named, and placed
      * here rather than in the window above so that everything about signing in — the two ways in,
      * the failure wording, the caret — stays in one screen.
+     *
+     * It waits for the stored preferences, because they hold the name this account was given and
+     * an account signed in before they arrive would be shown under its user name instead.
      */
-    LaunchedEffect(Unit) {
+    LaunchedEffect(preferencesLoaded) {
+        if (!preferencesLoaded) return@LaunchedEffect
         val stored = vault.load() ?: run {
             resuming = false
             return@LaunchedEffect
         }
+        kept = stored
         if (stored.isLink) {
             mode = SignInMode.Link
             link = stored.link
@@ -818,9 +936,20 @@ private fun SignInScreen(
         submit()
     }
 
+    val scroll = rememberScrollState()
     Box(Modifier.fillMaxSize().brandBackdrop()) {
+        // Centred while it fits and scrollable when it does not. `fillMaxSize` hands its height on
+        // as a minimum, which is what `wrapContentSize` centres the form in on a large window.
+        // Before this it was centred and nothing else: in a window shorter than the form both ends
+        // were cut off, the button among them, with no way to reach either.
         Column(
-            modifier = Modifier.align(Alignment.Center).width(460.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scroll)
+                .padding(24.dp)
+                .wrapContentSize(Alignment.Center)
+                .widthIn(max = 460.dp)
+                .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             GlowText("Killua IPTV", style = MaterialTheme.typography.displaySmall, glowRadius = 36f)
@@ -994,7 +1123,7 @@ private fun SignInScreen(
                 Spacer(Modifier.height(22.dp))
 
                 Button(
-                    enabled = !busy && complete,
+                    enabled = !busy && isComplete(),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1021,13 +1150,18 @@ private fun SignInScreen(
 
             error?.let {
                 Spacer(Modifier.height(16.dp))
-                Text(it, color = MaterialTheme.colorScheme.error)
+                Text(
+                    it,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.scrolledToWhenShown(it),
+                )
             }
 
-            cleartext?.let { session ->
+            cleartext?.let { pending ->
                 Spacer(Modifier.height(16.dp))
                 Column(
                     modifier = Modifier
+                        .scrolledToWhenShown(pending)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(NightRaised)
@@ -1049,10 +1183,24 @@ private fun SignInScreen(
                         color = InkMuted,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    // Said before the press rather than after it: this is the one answer on this
+                    // screen that is remembered, and what it covers is worth knowing beforehand.
+                    if (staySignedIn && pending.signIn != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "You are staying signed in, so this is asked once for this account and " +
+                                "not at every launch.",
+                            color = InkMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     Spacer(Modifier.height(14.dp))
                     Row {
                         Button(
-                            onClick = { onSignedIn(session) },
+                            onClick = {
+                                pending.signIn?.let { keepIfAsked(it.copy(cleartextAccepted = true)) }
+                                onSignedIn(pending.session)
+                            },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = VioletBright,
@@ -1090,8 +1238,15 @@ private fun SignInScreen(
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                "Your username and password are never written to disk, so you sign in again next " +
-                    "time. What you have marked and how far you have watched is saved locally.",
+                // Only claimed while it is true. With the box ticked they *are* written, sealed, and
+                // the paragraph under the box says so.
+                if (staySignedIn && mode != SignInMode.Playlist) {
+                    "What you have marked and how far you have watched is saved locally."
+                } else {
+                    "Your username and password are never written to disk, so you sign in again " +
+                        "next time. What you have marked and how far you have watched is saved " +
+                        "locally."
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = InkMuted,
                 textAlign = TextAlign.Center,
@@ -1117,7 +1272,36 @@ private fun SignInScreen(
                 textAlign = TextAlign.Center,
             )
         }
+        // Drawn only when there is something to scroll, and it is what says that there is: a form
+        // cut off by a short window looks finished rather than cut off.
+        VerticalScrollbar(
+            adapter = rememberScrollbarAdapter(scroll),
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(4.dp),
+            style = LocalScrollbarStyle.current.copy(
+                unhoverColor = Violet.copy(alpha = 0.45f),
+                hoverColor = VioletBright.copy(alpha = 0.8f),
+            ),
+        )
     }
+}
+
+/**
+ * Brings what it is on into view when it appears, or when [key] changes.
+ *
+ * For the two things on the sign-in screen that turn up below the button that caused them. In a
+ * short window they would arrive out of sight, and a button whose answer cannot be seen reads as a
+ * button that did nothing.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.scrolledToWhenShown(key: Any): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(key) {
+        // It has to have been laid out before it can be scrolled to, and an effect runs before that.
+        withFrameNanos { }
+        requester.bringIntoView()
+    }
+    return bringIntoViewRequester(requester)
 }
 
 /**
@@ -1251,3 +1435,6 @@ private fun loadAppIcon(): Painter? = runCatching {
 
 /** Five points a press: fine enough to land where you meant, coarse enough to get there. */
 private const val VOLUME_STEP = 5
+
+/** How often pause and seeking are looked at for Discord; a change of title does not wait. */
+private const val PRESENCE_TICK_MS = 2_000L

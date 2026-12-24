@@ -1,6 +1,7 @@
 package dev.killua.iptv.desktop
 
 import dev.killua.iptv.domain.model.TrackLanguagePreferences
+import dev.killua.iptv.domain.presence.PresenceDetail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import dev.killua.iptv.core.text.withoutByteOrderMark
@@ -104,6 +105,15 @@ data class DesktopPreferences(
     val updateCheckedAtMillis: Long = 0L,
     /** Whether seven taps on the version have revealed Sync. See `TapUnlock`. */
     val syncUnlocked: Boolean = false,
+    /**
+     * Whether Discord is told what is playing, and how much of it.
+     *
+     * Off by default and never switched on by anything but the viewer: what Discord shows, every
+     * friend and every shared server sees. The level is stored by name and an unknown one reads as
+     * the default, which shows the kind of thing playing and never its title. See `RichPresence`.
+     */
+    val discordPresenceEnabled: Boolean = false,
+    val discordPresenceDetail: String = PresenceDetail.DEFAULT.name,
     val windowWidth: Int = DEFAULT_WIDTH,
     val windowHeight: Int = DEFAULT_HEIGHT,
     /**
@@ -157,6 +167,9 @@ data class DesktopPreferences(
          */
         val CACHE_HOUR_CHOICES = listOf(0, 1, 6, 12, 24, 72, 168)
     }
+
+    /** How much Discord may show, read leniently: a hand-edited name falls back to the default. */
+    val presenceDetail: PresenceDetail get() = PresenceDetail.fromName(discordPresenceDetail)
 
     /** The stored languages, as the shared rules expect them. */
     val trackLanguages: TrackLanguagePreferences

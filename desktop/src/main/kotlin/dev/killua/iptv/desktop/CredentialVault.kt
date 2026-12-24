@@ -17,11 +17,28 @@ data class StoredSignIn(
     val password: String = "",
     /** The whole `get.php` line, for the viewers who sign in with one. */
     val link: String = "",
+    /**
+     * Whether the viewer has read what plain HTTP means for this account and chosen to go on.
+     *
+     * Kept here, sealed beside the account it is about, rather than in the preferences: it is an
+     * answer about *these* details going to *this* address, so it has to disappear with them. A file
+     * from before this existed reads as "not yet asked", which costs one more warning and no more.
+     */
+    val cleartextAccepted: Boolean = false,
 ) {
     val isLink: Boolean get() = link.isNotBlank()
 
     val isUsable: Boolean
         get() = isLink || (server.isNotBlank() && username.isNotBlank() && password.isNotBlank())
+
+    /**
+     * Whether the HTTP warning has already been answered for [signIn].
+     *
+     * Only for exactly what was kept. Another address, another user name or another password is a
+     * different thing to send in the clear, and an answer given about one must not cover the next.
+     */
+    fun hasAcceptedCleartextFor(signIn: StoredSignIn): Boolean =
+        cleartextAccepted && signIn.copy(cleartextAccepted = true) == this
 }
 
 /**

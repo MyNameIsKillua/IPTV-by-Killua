@@ -30,7 +30,7 @@ kotlin {
  * hand-maintained copies of a version number is a client that eventually offers an update to the
  * version it already is, so the second one is generated from the first.
  */
-val appVersion = "1.0.7"
+val appVersion = "1.0.8"
 
 val generateVersionResource by tasks.registering {
     // Both are read into locals here, at configuration time, and only the locals are captured by
@@ -73,6 +73,10 @@ dependencies {
     // For the playlist reader's redirect rules, which are the part worth testing against a
     // real socket rather than a stub: same version as `:app` uses, and only ever a test.
     testImplementation("com.squareup.okhttp3:mockwebserver:5.4.0")
+    // Runs a screen for real, off screen. For the sign-in form, whose *Stay signed in* did nothing
+    // for months because of when a value was read during composition - a fault no test of the
+    // classes behind the form could have seen. Same version as the plugin, and only ever a test.
+    testImplementation(compose.desktop.uiTestJUnit4)
 }
 
 /*

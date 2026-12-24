@@ -29,6 +29,7 @@ import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
+import uk.co.caprica.vlcj.player.base.State
 import uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer
 import uk.co.caprica.vlcj.player.embedded.videosurface.callback.BufferFormat
 import uk.co.caprica.vlcj.player.embedded.videosurface.callback.BufferFormatCallback
@@ -337,6 +338,7 @@ class VlcVideoPlayer {
             lengthMs = status.length().coerceAtLeast(0L),
             audioTrack = player.audio().track(),
             subtitleTrack = player.subpictures().track(),
+            isPaused = status.state() == State.PAUSED,
         )
     }
 
@@ -635,6 +637,12 @@ data class PlaybackStatus(
     /** libvlc's own track ids. -1 means the track type is switched off. */
     val audioTrack: Int = -1,
     val subtitleTrack: Int = -1,
+    /**
+     * Paused by the viewer, as libvlc says - not merely "not playing". A stream that is buffering
+     * is not playing either, and calling that a pause would tell Discord a film was paused every
+     * time the network hiccuped.
+     */
+    val isPaused: Boolean = false,
 ) {
     val isSeekable: Boolean get() = lengthMs > 0L
 }

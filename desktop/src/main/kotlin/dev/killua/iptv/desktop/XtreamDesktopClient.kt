@@ -6,7 +6,9 @@ import dev.killua.iptv.core.network.XtreamM3uUrlParser
 import dev.killua.iptv.core.network.XtreamM3uUrlResult
 import dev.killua.iptv.core.network.UrlNormalizationResult
 import dev.killua.iptv.data.xtream.XtreamJsonParser
+import dev.killua.iptv.domain.model.AppFailureException
 import dev.killua.iptv.domain.model.EpgEntry
+import dev.killua.iptv.domain.model.FailureKind
 import dev.killua.iptv.domain.model.LiveCategory
 import dev.killua.iptv.domain.model.LiveChannel
 import dev.killua.iptv.domain.model.MovieCategory
@@ -27,6 +29,18 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
+ * The two questions the sign-in screen asks a provider, and nothing else.
+ *
+ * The same kind of seam as [LibraryReader], for the same reason: what the screen does with an answer
+ * — signing in by itself, asking about HTTP once, keeping or dropping what was stored — is the part
+ * that went wrong unnoticed, and it cannot be tested through something that opens sockets.
+ */
+interface SignInClient {
+    suspend fun signIn(server: String, username: String, password: String): SignInResult
+    suspend fun signInWithLink(link: String): SignInResult
+}
+
+/**
  * The provider adapter for the desktop client.
  *
  * Deliberately plain OkHttp rather than Retrofit. Retrofit is the one networking dependency
@@ -45,7 +59,7 @@ import java.util.concurrent.TimeUnit
  */
 class XtreamDesktopClient(
     private val parser: XtreamJsonParser = XtreamJsonParser(),
-) : LibraryReader {
+) : LibraryReader, SignInClient {
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -71,7 +85,7 @@ class XtreamDesktopClient(
      * The normalizer is the shared one, so a pasted `player_api.php` link, a missing scheme or a
      * trailing slash behave exactly as they do on the phone.
      */
-    suspend fun signIn(server: String, username: String, password: String): SignInResult =
+    override suspend fun signIn(server: String, username: String, password: String): SignInResult =
         withContext(Dispatchers.IO) {
             val normalized = when (val result = ServerUrlNormalizer.normalize(server)) {
                 is UrlNormalizationResult.Valid -> result.server
@@ -97,7 +111,7 @@ class XtreamDesktopClient(
      * in memory, never written, never named in an error. `ParsedXtreamM3uUrl` prints as REDACTED for
      * the same reason.
      */
-    suspend fun signInWithLink(link: String): SignInResult = withContext(Dispatchers.IO) {
+    override suspend fun signInWithLink(link: String): SignInResult = withContext(Dispatchers.IO) {
         when (val parsed = XtreamM3uUrlParser.parse(link)) {
             is XtreamM3uUrlResult.Invalid -> SignInResult.BadLink(parsed.reason.name)
             is XtreamM3uUrlResult.Valid -> signInWith(
@@ -129,10 +143,12 @@ class XtreamDesktopClient(
             SignInResult.Refused(refused.code)
         } catch (io: IOException) {
             SignInResult.Unreachable(io.message.orEmpty())
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             // Includes the parser's own refusal of a payload that is not an account, which is
             // how most providers say no: 200, with `auth` set to zero.
-            SignInResult.Rejected
+            SignInResult.Rejected(
+                saidNo = (failure as? AppFailureException)?.failure?.kind in ACCOUNT_REFUSALS,
+            )
         }
     }
 
@@ -334,6 +350,13 @@ class ProviderRefused(val code: Int) : IOException("HTTP $code")
 /** 401 is "not you", 403 is "not now". Both are the account rather than the request. */
 private val REFUSED_CODES = setOf(401, 403)
 
+/** The parser's failures that are an answer about the account rather than an unreadable reply. */
+private val ACCOUNT_REFUSALS = setOf(
+    FailureKind.AuthenticationFailed,
+    FailureKind.AccountExpired,
+    FailureKind.AccountDisabled,
+)
+
 /**
  * What to tell someone whose provider refused them.
  *
@@ -360,9 +383,15 @@ sealed interface SignInResult {
 
     data class Unreachable(val detail: String) : SignInResult
 
-    /** The provider answered, but not with a usable account. Wrong credentials look like this. */
-    /** The provider answered `auth: 0`, or something that is not an account at all. */
-    data object Rejected : SignInResult
+    /**
+     * The provider answered, but not with a usable account. Wrong credentials look like this.
+     *
+     * [saidNo] is true when the answer was about the account — `auth: 0`, expired, disabled — and
+     * false when it was not an account at all, such as an error page served with a 200. The viewer
+     * reads the same sentence either way; what differs is that only the first is a reason to throw
+     * a stored sign-in away.
+     */
+    data class Rejected(val saidNo: Boolean) : SignInResult
 
     /** The provider refused with a status code, which says a little more than `auth: 0` does. */
     data class Refused(val code: Int) : SignInResult

@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 1.0.7" src="https://img.shields.io/badge/version-1.0.7-7C3AED">
+  <img alt="Version 1.0.8" src="https://img.shields.io/badge/version-1.0.8-7C3AED">
   <img alt="Android 8.0 or newer" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white">
   <img alt="Windows 10 or newer" src="https://img.shields.io/badge/Windows-10%2B-0078D4?logo=windows&logoColor=white">
   <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white">
@@ -155,10 +155,10 @@ Everything is on the [releases page](../../releases).
 
 | Your device | Download |
 | --- | --- |
-| Android phone or tablet | `Killua-IPTV-Android-1.0.7.apk` |
-| **Fire TV Stick / Android TV** | `Killua-IPTV-Android-1.0.7.apk` — the same file |
-| Windows, installed | `Killua-IPTV-Windows-1.0.7.msi` |
-| Windows, no installer | `Killua-IPTV-Windows-1.0.7.zip` |
+| Android phone or tablet | `Killua-IPTV-Android-1.0.8.apk` |
+| **Fire TV Stick / Android TV** | `Killua-IPTV-Android-1.0.8.apk` — the same file |
+| Windows, installed | `Killua-IPTV-Windows-1.0.8.msi` |
+| Windows, no installer | `Killua-IPTV-Windows-1.0.8.zip` |
 
 > [!NOTE]
 > Nothing here is signed by a certificate authority, so Windows and Android both warn before
@@ -210,7 +210,7 @@ A television has no file manager, so pick one of these.
 4. The television asks whether to trust the computer — tick **Always allow**, accept, then:
 
    ```bash
-   adb install Killua-IPTV-Android-1.0.7.apk
+   adb install Killua-IPTV-Android-1.0.8.apk
    ```
 
 It lands on the Fire TV home screen under **Apps & Channels**, at the end of the row.
@@ -224,7 +224,7 @@ It lands on the Fire TV home screen under **Apps & Channels**, at the end of the
 **Needs** [VLC](https://www.videolan.org/vlc/). The client plays through libvlc and does not bundle
 it; without VLC it starts and says so rather than failing at the first channel.
 
-**The installer** — `Killua-IPTV-Windows-1.0.7.msi`
+**The installer** — `Killua-IPTV-Windows-1.0.8.msi`
 
 Two dialogs come first and both are expected:
 
@@ -236,7 +236,7 @@ Two dialogs come first and both are expected:
 Uninstalling removes the program and **keeps** `%LOCALAPPDATA%\KilluaIPTV` — your watch history,
 favourites and list. Reinstalling finds them again.
 
-**Or without installing** — `Killua-IPTV-Windows-1.0.7.zip`
+**Or without installing** — `Killua-IPTV-Windows-1.0.8.zip`
 
 Unpack it anywhere and run `Killua IPTV.exe`. Same program, no installer, no administrator prompt.
 
@@ -272,6 +272,9 @@ What you watch through it is between you and whoever sold you the account.
 - **In-app updates.** When a newer release is published, the app says so at
   launch and installs it for you — no browser, no manual download, and nothing
   to uninstall first. Optional, and explained where you switch it off.
+- **Discord, on Windows, if you want it.** *Settings → Discord* shows your
+  friends that you are watching — only that, live TV / film / series, or the
+  title too; you choose. Off until you turn it on.
 - **Dark, light, and system themes** using Material 3.
 
 ## Privacy and security
@@ -288,6 +291,12 @@ was opened, exactly as visiting any web page would. It is on by default because
 this app is sideloaded and has no store to tell you a fix exists, and it can be
 turned off in **Settings → Updates** — with that same reason printed beside the
 switch. Turned off, the app contacts nobody but your own provider.
+
+**Discord is opt-in, Windows only, and never told more than you chose.** With
+*Show what I'm watching on Discord* ticked, the Windows client tells the Discord
+app on the same computer what is playing — and Discord shows that to your
+friends. Never sent, at any setting: your provider, server, user name, password,
+or any address or artwork from your provider.
 
 - Credentials are encrypted at rest with AES-256-GCM using a non-exportable
   Android Keystore key.

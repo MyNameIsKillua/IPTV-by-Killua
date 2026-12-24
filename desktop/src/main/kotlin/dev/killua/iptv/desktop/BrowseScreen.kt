@@ -105,6 +105,8 @@ import dev.killua.iptv.domain.model.SeriesSummary
 import dev.killua.iptv.domain.model.displayLabel
 import dev.killua.iptv.domain.model.languageDisplayName
 import dev.killua.iptv.domain.model.StreamHeaders
+import dev.killua.iptv.domain.presence.Watching
+import dev.killua.iptv.domain.presence.WatchingKind
 import dev.killua.iptv.domain.progress.WatchProgressPolicy
 import dev.killua.iptv.domain.userdata.EPISODE_CONTENT_TYPE
 import dev.killua.iptv.domain.userdata.CHANNEL_CONTENT_TYPE
@@ -298,6 +300,8 @@ fun BrowseScreen(
     /** What the last asked-for check said, or null before one was asked for. */
     updateCheckMessage: String?,
     onCheckForUpdate: () -> Unit,
+    /** What the Discord card in Settings reports. The presence itself is run by the window. */
+    discordStatus: DiscordStatus,
 ) {
     // Read once, at first composition. This screen only exists after a sign-in round trip, so a
     // local file read at launch has long since finished; if it somehow has not, the client opens on
@@ -321,6 +325,8 @@ fun BrowseScreen(
     var loadingItems by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var nowPlaying by remember { mutableStateOf<String?>(null) }
+    /** The same thing for Discord, as a kind and names rather than one display string. */
+    var watching by remember { mutableStateOf<Watching?>(null) }
     var playingId by remember { mutableStateOf<String?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var loadFailure by remember { mutableStateOf<LoadFailure?>(null) }
@@ -780,6 +786,15 @@ fun BrowseScreen(
             ?.takeIf { item is BrowseItem.Episode }
             ?.let { "$it — ${item.label}" }
             ?: item.label
+        watching = Watching(
+            kind = when (kind) {
+                MOVIE_CONTENT_TYPE -> WatchingKind.Movie
+                EPISODE_CONTENT_TYPE -> WatchingKind.Episode
+                else -> WatchingKind.Live
+            },
+            title = item.label,
+            seriesName = openSeries?.name?.takeIf { item is BrowseItem.Episode },
+        )
         resumable = kind?.let { it to item.id }
         playingSeriesId = when {
             item is BrowseItem.Episode -> item.value.seriesId
@@ -940,6 +955,7 @@ fun BrowseScreen(
         onFullscreenChange(false)
         playingId = null
         nowPlaying = null
+        watching = null
         resumable = null
         resumedFrom = null
         guide = emptyList()
@@ -1052,6 +1068,7 @@ fun BrowseScreen(
         // screen has no position to write but may well have a mark that has not reached the disk.
         keys.flushToDisk = ::flushToDisk
         keys.nowPlaying = nowPlaying
+        keys.watching = watching
     }
 
     // Signing out takes this screen out of composition; a handler left behind would keep answering
@@ -1062,6 +1079,7 @@ fun BrowseScreen(
             keys.focusSearch = null
             keys.flushToDisk = null
             keys.nowPlaying = null
+            keys.watching = null
             keys.playerOnScreen = false
         }
     }
@@ -2046,6 +2064,7 @@ fun BrowseScreen(
                         sync.turnOff()
                         syncRestarts++
                     },
+                    discordStatus = discordStatus,
                     onImport = {
                         dataMessage = null
                         onImportUserData { document ->

@@ -139,13 +139,6 @@ fun SeriesScreen(
                 onClearFilters = onClearFilters,
             )
             CategoryChips(state, onSelectCategory)
-            // Hidden while filtering, so the row cannot contradict the grid below it.
-            if (!state.hasActiveFilter) {
-                ContinueWatchingRow(
-                    entries = state.continueWatching,
-                    onOpen = { entry -> onOpenSeries(entry.contentId) },
-                )
-            }
             state.errorMessage?.let { error ->
                 Surface(
                     modifier = Modifier
@@ -331,9 +324,22 @@ private fun SeriesContent(
     onClearFilters: () -> Unit,
     onOpenSeries: (seriesId: String) -> Unit,
 ) {
+    // Part of the grid rather than above it, so that it scrolls away with the posters. Hidden while
+    // filtering, so the row cannot contradict the grid below it.
+    val continueWatching: (@Composable () -> Unit)? =
+        if (state.hasActiveFilter || state.continueWatching.isEmpty()) {
+            null
+        } else {
+            {
+                ContinueWatchingRow(
+                    entries = state.continueWatching,
+                    onOpen = { entry -> onOpenSeries(entry.contentId) },
+                )
+            }
+        }
     when {
         series.loadState.refresh is LoadState.Loading && series.itemCount == 0 ->
-            PosterSkeletons(modifier)
+            PosterSkeletons(modifier, continueWatching)
 
         series.itemCount == 0 && state.hasActiveFilter && !state.isRefreshing ->
             EmptySeriesState(
@@ -353,7 +359,7 @@ private fun SeriesContent(
                 onAction = onRefresh,
             )
 
-        else -> PosterGrid(modifier) {
+        else -> PosterGrid(modifier, continueWatching) {
             items(
                 count = series.itemCount,
                 key = { index -> series[index]?.id ?: "placeholder-$index" },

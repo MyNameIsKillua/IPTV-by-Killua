@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,10 +40,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import coil3.compose.AsyncImage
 import dev.killua.iptv.domain.model.ContinueWatchingEntry
 import dev.killua.iptv.domain.model.RecentlyAddedEntry
@@ -270,25 +276,72 @@ private fun posterWidth(): Dp = if (LocalIsTelevision.current) 180.dp else 104.d
 @Composable
 private fun posterMinimum(): Dp = if (LocalIsTelevision.current) 200.dp else 116.dp
 
-/** The grid both libraries use, so their cell size and spacing cannot drift apart. */
+/** What the grid keeps clear on either side, and what a header reaches back over. */
+private val GRID_SIDE_PADDING = 12.dp
+
+/**
+ * The grid both libraries use, so their cell size and spacing cannot drift apart.
+ *
+ * [header] is drawn across the full width above the first posters and **scrolls away with them**.
+ * It used to be the caller's business, placed above the grid, and there it stayed: on a phone the
+ * Continue Watching row took a third of the screen for as long as anyone browsed, and the posters
+ * they were browsing were left a strip too short to show one whole.
+ */
 @Composable
 fun PosterGrid(
     modifier: Modifier = Modifier,
-    content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit,
+    header: (@Composable () -> Unit)? = null,
+    content: LazyGridScope.() -> Unit,
 ) {
+    val gridState = rememberLazyGridState()
+    // A grid keeps its place by the key of its first item. A header that arrives after the posters
+    // - and it does, the two come from different queries - would therefore be added *above* what is
+    // on screen and stay out of sight until somebody happened to scroll up. Someone who has not
+    // scrolled yet is kept at the top instead; someone who has is left exactly where they are.
+    val hasHeader = header != null
+    val hadHeader = remember { booleanArrayOf(hasHeader) }
+    SideEffect {
+        if (hasHeader && !hadHeader[0] && !gridState.canScrollBackward) {
+            gridState.requestScrollToItem(0)
+        }
+        hadHeader[0] = hasHeader
+    }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = posterMinimum()),
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        state = gridState,
+        contentPadding = PaddingValues(horizontal = GRID_SIDE_PADDING, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        content = content,
-    )
+    ) {
+        if (header != null) {
+            item(
+                key = "header",
+                span = { GridItemSpan(maxLineSpan) },
+                contentType = "header",
+            ) {
+                Box(Modifier.reachingOver(GRID_SIDE_PADDING)) { header() }
+            }
+        }
+        content()
+    }
+}
+
+/**
+ * Takes back [side] on the left and the right of what the parent allowed.
+ *
+ * For a row that scrolls sideways inside the grid's padding: without it the posters would be cut
+ * off just short of the edge of the screen rather than run out under it.
+ */
+private fun Modifier.reachingOver(side: Dp): Modifier = layout { measurable, constraints ->
+    val extra = side.roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = extra * 2))
+    layout(placeable.width - extra * 2, placeable.height) { placeable.place(-extra, 0) }
 }
 
 @Composable
-fun PosterSkeletons(modifier: Modifier = Modifier) {
-    PosterGrid(modifier) {
+fun PosterSkeletons(modifier: Modifier = Modifier, header: (@Composable () -> Unit)? = null) {
+    PosterGrid(modifier, header) {
         items(12) {
             Column {
                 Box(

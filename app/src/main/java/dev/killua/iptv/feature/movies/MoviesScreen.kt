@@ -146,13 +146,6 @@ fun MoviesScreen(
                 onClearFilters = onClearFilters,
             )
             CategoryChips(state, onSelectCategory)
-            // Hidden while filtering, so the row cannot contradict the grid below it.
-            if (!state.hasActiveFilter) {
-                ContinueWatchingRow(
-                    entries = state.continueWatching,
-                    onOpen = { entry -> onOpenMovie(entry.contentId) },
-                )
-            }
             state.errorMessage?.let { error ->
                 Surface(
                     modifier = Modifier
@@ -340,9 +333,22 @@ private fun MovieContent(
     onClearFilters: () -> Unit,
     onOpenMovie: (movieId: String) -> Unit,
 ) {
+    // Part of the grid rather than above it, so that it scrolls away with the posters. Hidden while
+    // filtering, so the row cannot contradict the grid below it.
+    val continueWatching: (@Composable () -> Unit)? =
+        if (state.hasActiveFilter || state.continueWatching.isEmpty()) {
+            null
+        } else {
+            {
+                ContinueWatchingRow(
+                    entries = state.continueWatching,
+                    onOpen = { entry -> onOpenMovie(entry.contentId) },
+                )
+            }
+        }
     when {
         movies.loadState.refresh is LoadState.Loading && movies.itemCount == 0 ->
-            PosterSkeletons(modifier)
+            PosterSkeletons(modifier, continueWatching)
 
         movies.itemCount == 0 && state.hasActiveFilter && !state.isRefreshing ->
             EmptyMovieState(
@@ -362,7 +368,7 @@ private fun MovieContent(
                 onAction = onRefresh,
             )
 
-        else -> PosterGrid(modifier) {
+        else -> PosterGrid(modifier, continueWatching) {
             items(
                 count = movies.itemCount,
                 key = { index -> movies[index]?.id ?: "placeholder-$index" },

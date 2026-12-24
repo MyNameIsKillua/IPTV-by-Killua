@@ -1768,3 +1768,23 @@ value was read, which only exists while the screen is running, and nothing ran t
 dependency of `:desktop`). Put back, the old fault turns two of its tests red.
 
 **Pending.** The owner's own provider: steps 54-56 in `docs/CLAUDE_HANDOFF.md`.
+
+## Continue Watching scrolls with the posters — 24 December 2026
+
+The owner's report, with two screenshots: in Series on the phone, *Continue watching* stays where it
+is while the posters scroll underneath, so no poster is ever seen whole. Movies had the same thing.
+
+The row sat in the column **above** the grid, beside the search field and the chips, and everything
+in that column is pinned. On their phone it took a third of the height for as long as they browsed.
+It is the first item **of** the grid now, across the full width, so it leaves with the first swipe
+and is there again at the top. The search field, the filters and the categories stay, because those
+are wanted at any depth. Home was never affected: its rows were always part of the page.
+
+One trap in that, handled in `PosterGrid` for both libraries: a lazy grid keeps its place by the key
+of its first item, and the row comes from a different query than the posters. Arriving second, it
+would have been inserted above what was on screen and stayed out of sight. A viewer who has not
+scrolled is kept at the top; one who has is not moved.
+
+`ContinueWatchingScrollTest` runs both screens on a device: the row leaves and returns, a late one is
+seen, a late one does not pull anybody back up, and a remote reaches it from forty posters down —
+a television has no swipe, so what scrolls away has to be reachable by going up.
